@@ -6,13 +6,15 @@ import docker
 from requests.exceptions import ReadTimeout
 
 from component_method.languages.contracts import ProcessResult
+from ..scheduling import execution_slot
 
 
 def execute_invocation(invocation, workspace, repository, *, client=None):
     if client is None:
         owned_client = docker.from_env()
         try:
-            return execute_invocation(invocation, workspace, repository, client=owned_client)
+            with execution_slot(f"[Smoke] {workspace.parent.parent.parent.name}/{workspace.name}"):
+                return execute_invocation(invocation, workspace, repository, client=owned_client)
         finally:
             owned_client.close()
     if not repository.runtime_image:
@@ -21,6 +23,12 @@ def execute_invocation(invocation, workspace, repository, *, client=None):
     if not image.id.startswith("sha256:"):
         raise ValueError("runtime image must resolve to an immutable image ID")
     mounts = {str(repository.resolved_root()): {"bind": "/repository", "mode": "ro"}}
+    dependencies = repository.metadata.get("python_dependencies")
+    if dependencies and invocation.metadata.get("language") == "python":
+        mounts[dependencies] = {"bind": "/python-deps", "mode": "ro"}
+    jars = repository.metadata.get("java_dependencies")
+    if jars and invocation.metadata.get("language") == "java":
+        mounts[jars] = {"bind": "/java-deps", "mode": "ro"}
     for source, destination, mode in (("artifact", "/artifact", "ro"), ("smoke", "/smoke", "ro"),
                                       ("driver", "/driver", "ro"), ("build", "/work", "rw")):
         mounts[str((workspace / source).resolve())] = {"bind": destination, "mode": mode}

@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { apply } from '../src/index.js';
+
+const repo = fileURLToPath(new URL('../../../../', import.meta.url));
+
+function setup(t, services = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-scope-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workspaces = ['a', 'b'].map(id => ({ path: join(dir, id), sessionIds: [id] }));
+  const tools = new Map();
+  let handler, job;
+  apply({
+    get: name => services[name],
+    workspaceRegistry: { list: () => workspaces },
+    tools: { register: tool => tools.set(tool.name, tool) },
+    jobs: { start(spec) { job = spec; return 'job-1'; } },
+    effect: fn => fn(), connection: { requestRejection: () => undefined },
+    webServer: { register(route) { handler = route.handler; } },
+  });
+  async function get(id, path = 'components') {
+    const response = { setHeader() {}, end(value) { this.data = JSON.parse(value); } };
+    await handler({ method: 'GET', url: `/component-method/api/${path}?sessionId=${id}` }, response);
+    return response;
+  }
+  const call = (id, name, args = {}, model) => tools.get(name).execute(args, { agent: { id, model } });
+  return { a: workspaces[0].path, b: workspaces[1].path, get, call, job: () => job };
+}
+
+test('session scoped lists, details and discovery do not fall back to the global directory', async t => {
+  const { a, b, get, call } = setup(t);
+  mkdirSync(join(a, 'projects', 'alpha'), { recursive: true });
+  mkdirSync(join(b, 'migrations', 'port', 'tasks', 'pending'), { recursive: true });
+  const lib = join(a, 'libraries', 'migration', 'port');
+  mkdirSync(lib, { recursive: true });
+  writeFileSync(join(lib, 'manifest.json'), JSON.stringify({ components: [{ bundle_id: 'one' }] }));
+  const [first, second] = await Promise.all([get('a'), get('b')]);
+  assert.equal(first.data.total, 1);
+  assert.equal(second.data.total, 0);
+  assert.equal((await get('a', 'components/migration%3Aport/one')).statusCode, 200);
+  assert.equal((await get('b', 'components/migration%3Aport/one')).statusCode, 404);
+  assert.equal((await get('missing')).statusCode, 404);
+  assert.deepEqual(JSON.parse((await call('a', 'component_workspace_inspect')).result).projects, ['alpha']);
+  await assert.rejects(call('b', 'migration_extract', { scenario: 'port' }), /缺少迁移示例/);
+  await assert.rejects(call('a', 'migration_extract', { scenario: '../b' }), /未知迁移场景/);
+  symlinkSync(a, join(b, '.agent'));
+  assert.equal((await get('b')).statusCode, 500);
+});
+
+test('a queued DSH scan keeps its original session and validates the frozen IPP corpus offline', async t => {
+  const { a, call, job } = setup(t);
+  const source = join(repo, 'migration_scenario_validation/v3/ipp_vsipl/history');
+  const dest = join(a, 'migrations/ipp_vsipl/history');
+  mkdirSync(dest, { recursive: true });
+  for (const file of ['index.json', 'examples']) cpSync(join(source, file), join(dest, file), { recursive: true });
+  process.env.COMPONENT_DSH_METHOD_ROOT = resolve(repo);
+  process.env.PYTHONPATH = join(repo, 'src');
+  await call('a', 'migration_extract', { scenario: 'ipp_vsipl', scan_only: true });
+  await call('b', 'component_workspace_inspect');
+  assert.equal(job().owner, 'a');
+  let output = '';
+  const result = await job().run({ append: text => { output += text; } }).done;
+  assert.equal(result.status, 'completed', output);
+  const scan = JSON.parse(readFileSync(join(a, '.agent/migration/ipp_vsipl/runs/scan.json'), 'utf8'));
+  assert.equal(scan.example_count, 3);
+});
+
+
+test('component_extract scans projects in the owning session and exposes the task in its panel', async t => {
+  const { a, b, get, call, job } = setup(t);
+  const project = join(a, 'projects', 'demo app');
+  mkdirSync(project, { recursive: true });
+  mkdirSync(b, { recursive: true });
+  for (const name of ['left', 'right']) {
+    writeFileSync(join(project, `${name}.py`), `def ${name}(values):
+    total = 0
+    count = 0
+    for value in values:
+        if value is not None and value > 0:
+            total += value * value
+            count += 1
+    if count == 0:
+        return None
+    return total / count
+`);
+  }
+  process.env.COMPONENT_DSH_METHOD_ROOT = resolve(repo);
+  process.env.PYTHONPATH = join(repo, 'src');
+  const args = { project: 'demo app', languages: ['python'], scan_only: true };
+  await assert.rejects(call('b', 'component_extract', args), /未知源码项目/);
+  await assert.rejects(call('a', 'component_extract', { project: '../b' }), /未知源码项目/);
+  await call('a', 'component_extract', args);
+  let output = '';
+  const result = await job().run({ append: text => { output += text; } }).done;
+  assert.equal(result.status, 'completed', output);
+  const summary = JSON.parse(output);
+  assert.equal(summary.candidates, 1);
+  assert.equal(summary.status, 'scanned');
+  assert.equal((await get('a', 'tasks')).data.tasks[0].taskId, summary.task_id);
+  assert.equal((await get('b', 'tasks')).data.tasks.length, 0);
+  const lib = join(a, '.agent/tasks', summary.task_id, 'outputs/full_library');
+  mkdirSync(join(lib, 'audit'), { recursive: true });
+  writeFileSync(join(lib, 'manifest.json'), JSON.stringify({ components: [{ bundle_id: 'one', audit_file: 'audit/one.json' }] }));
+  writeFileSync(join(lib, 'audit/one.json'), JSON.stringify({ name: 'Mean square' }));
+  assert.equal((await get('a')).data.components[0].title, 'Mean square');
+  assert.deepEqual(JSON.parse((await call('a', 'component_workspace_inspect')).result).generalLibraries, [summary.task_id]);
+});
+
+
+test('direct checkout uses the session model for both workflows, not the model tool arguments', async t => {
+  const profile = { api: 'openai-completions', baseURL: 'https://example.invalid/v1', apiKeyEnv: 'TEST_REF' };
+  const lookups = [];
+  const { a, call, job } = setup(t, {
+    settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { demo: profile } } }] },
+    credentials: { resolve: async ref => { lookups.push(ref); return { value: 'fixture-only' }; } },
+  });
+  mkdirSync(join(a, '.git'), { recursive: true });
+  const history = join(a, 'migrations/port/history');
+  mkdirSync(join(history, 'examples/first'), { recursive: true });
+  writeFileSync(join(history, 'index.json'), '{}');
+  const model = { current: () => ({ provider: 'demo', model: 'test-model' }) };
+  assert.equal(JSON.parse((await call('a', 'component_workspace_inspect')).result).currentProject, 'a');
+  await call('a', 'component_extract', { scan_only: true });
+  assert.deepEqual(lookups, []);
+  const response = await call('a', 'component_extract', { project: '', languages: [], scan_only: false }, model);
+  assert.equal(JSON.parse(response.result).project, 'a');
+  assert.ok(!JSON.stringify([response, job()]).includes('fixture-only'));
+  await call('a', 'migration_extract', { scenario: 'port' }, model);
+  assert.deepEqual(lookups, ['TEST_REF', 'TEST_REF']);
+  profile.api = 'other';
+  await assert.rejects(call('a', 'component_extract', {}, model), /OpenAI Chat Completions/);
+  await assert.rejects(call('a', 'component_extract', {}), /选择模型/);
+});
+
+
+test('empty model arguments select current or sole project and auto-discover languages', async t => {
+  const { a, b, call, job } = setup(t);
+  const args = { project: '', languages: [], scan_only: true };
+  mkdirSync(join(a, '.git'), { recursive: true });
+  mkdirSync(join(b, 'projects', 'demo'), { recursive: true });
+  writeFileSync(join(a, 'main.py'), 'def main(): return 42');
+  const response = await call('a', 'component_extract', args);
+  assert.equal(JSON.parse(response.result).project, 'a');
+  let output = '';
+  const result = await job().run({ append: text => { output += text; } }).done;
+  assert.equal(result.status, 'completed', output);
+  assert.deepEqual(JSON.parse(output).languages, ['python']);
+  assert.equal(JSON.parse((await call('b', 'component_extract', args)).result).project, 'demo');
+  mkdirSync(join(b, 'projects', 'other'));
+  await assert.rejects(call('b', 'component_extract', args), /未知源码项目/);
+  await assert.rejects(call('a', 'component_extract', { ...args, project: 'wrong' }), /未知源码项目/);
+});

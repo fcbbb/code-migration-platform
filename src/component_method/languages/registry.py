@@ -107,6 +107,10 @@ class LanguageRegistry:
             raise ValueError("backend identity disagrees with registration")
         self._backends[backend.language_id] = backend
 
+    @property
+    def language_ids(self) -> tuple[str, ...]:
+        return tuple(self._backends)
+
     def resolve(self, config: dict[str, Any]) -> BackendSelection:
         entries = []
         for options in normalize_languages(config):
@@ -146,3 +150,16 @@ def default_registry() -> LanguageRegistry:
 
 def default_backend() -> SourceBackend:
     return default_registry().resolve({}).single()
+
+
+BUILD_FILES = {
+    'python': ('pyproject.toml', 'uv.lock', 'requirements.txt', 'setup.py', 'poetry.lock'),
+    'cpp': ('CMakeLists.txt', 'Makefile', 'compile_commands.json', 'conanfile.txt', 'conanfile.py', 'vcpkg.json'),
+    'java': ('pom.xml', 'build.gradle', 'build.gradle.kts', 'gradle.lockfile'),
+}
+
+
+def discover_build_files(project, languages):
+    return {language: [name for name in BUILD_FILES.get(language, ())
+                       if (project / name).is_file() and not (project / name).is_symlink()]
+            for language in sorted(languages)}

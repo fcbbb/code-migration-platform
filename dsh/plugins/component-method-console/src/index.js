@@ -10,10 +10,13 @@
  * entrypoint; it does not reimplement stage dependency rules.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import { inspectWorkspace, publishedLibrary, localPath, registerWorkspaceTools, sessionWorkspace } from "./workspace.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   createWriteStream,
+  mkdirSync,
   existsSync,
   readFileSync,
   readdirSync,
@@ -22,7 +25,7 @@ import {
 import { join, resolve, sep } from "node:path";
 
 export const name = "component-method-console";
-export const inject = ["webServer", "connection"];
+export const inject = ["webServer", "connection", "workspaceRegistry", "tools", "jobs"];
 
 const API_PREFIX = "/component-method/api";
 const ALLOWED_BLOCKS = new Set([
@@ -40,6 +43,7 @@ const MAX_BODY_BYTES = 64 * 1024;
 const LOG_TAIL_BYTES = 32 * 1024;
 
 const jobs = new Map();
+const workspaceScope = new AsyncLocalStorage();
 
 function sendJson(res, status, payload) {
   res.statusCode = status;
@@ -49,6 +53,8 @@ function sendJson(res, status, payload) {
 }
 
 function runRoot() {
+  const root = workspaceScope.getStore();
+  if (root) return localPath(root, ".agent");
   return resolve(process.env.COMPONENT_METHOD_RUN_ROOT || "");
 }
 
@@ -280,7 +286,7 @@ function componentMetadata(library, record, id) {
   const relative =
     typeof record?.metadata === "string" && record.metadata
       ? record.metadata
-      : join("components", id, "component.json");
+      : record?.audit_file || join("components", id, "component.json");
   try {
     return readJson(containedPath(library, relative));
   } catch {
@@ -316,8 +322,7 @@ function scanComponentRecords(library) {
   return records;
 }
 
-function componentRows(taskId, directory) {
-  const library = join(directory, "outputs", "full_library");
+function componentRows(taskId, directory, library = join(directory, "outputs", "full_library")) {
   const manifest = readJson(join(library, "manifest.json"));
   const published = Boolean(manifest && Array.isArray(manifest.components));
   const records = [];
@@ -332,7 +337,7 @@ function componentRows(taskId, directory) {
     records.push({ ...record, __published: false });
   }
   if (!records.length) return [];
-  const selected = selectedComponentIds(directory);
+  const selected = directory ? selectedComponentIds(directory) : new Set();
   const rows = [];
   for (const record of records) {
     const id = componentId(record);
@@ -341,9 +346,9 @@ function componentRows(taskId, directory) {
     rows.push({
       taskId,
       bundleId: id,
-      title: metadata?.title || record.title || id,
+      title: metadata?.title || metadata?.name || record.title || id,
       kind: metadata?.kind || record.kind || null,
-      capability: metadata?.capability || record.capability || null,
+      capability: metadata?.capability || metadata?.protocol_contract?.capability_family || record.capability || null,
       language: metadata?.language || record.language || null,
       summary: shortText(metadata?.summary || record.summary || ""),
       whenToUse: shortText(metadata?.when_to_use || ""),
@@ -362,7 +367,10 @@ function componentRows(taskId, directory) {
 function allComponents() {
   const rows = [];
   const groups = [];
+  const root = workspaceScope.getStore();
+  const info = root && inspectWorkspace(root);
   for (const task of listTasks()) {
+    if (info && task.hasLibrary && !info.legacy.includes(task.taskId)) continue;
     const directory = taskDirectory(task.taskId);
     const library = join(directory, "outputs", "full_library");
     const manifest = readJson(join(library, "manifest.json"));
@@ -377,6 +385,17 @@ function allComponents() {
       generatedAt: manifest?.generated_at ?? null,
     });
   }
+  if (info) {
+    for (const [kind, names] of [["general", info.publishedProjects], ["migration", info.migrationLibraries]]) {
+      for (const name of names) {
+        const taskId = `${kind}:${name}`;
+        const library = publishedLibrary(root, kind, name);
+        const components = componentRows(taskId, null, library);
+        groups.push({ taskId, count: components.length, published: true });
+        rows.push(...components);
+      }
+    }
+  }
   return {
     runRoot: runRoot(),
     total: rows.length,
@@ -386,9 +405,12 @@ function allComponents() {
 }
 
 function componentDetail(taskId, bundleId) {
-  const directory = taskDirectory(taskId);
+  const root = workspaceScope.getStore();
+  const formal = root && /^(migration|general):(.+)$/.exec(taskId);
+  const directory = formal ? null : taskDirectory(taskId);
   const id = safeComponentId(bundleId);
-  const library = join(directory, "outputs", "full_library");
+  const library = formal ? publishedLibrary(root, formal[1], formal[2]) : join(directory, "outputs", "full_library");
+  if (!library) return null;
   const manifest = readJson(join(library, "manifest.json"));
   const publishedRecord = Array.isArray(manifest?.components)
     ? manifest.components.find((entry) => componentId(entry) === id)
@@ -419,11 +441,11 @@ function componentDetail(taskId, bundleId) {
   return {
     taskId,
     bundleId: id,
-    title: metadata?.title || record.title || id,
+    title: metadata?.title || metadata?.name || record.title || id,
     kind: metadata?.kind || record.kind || null,
-    capability: metadata?.capability || record.capability || null,
+    capability: metadata?.capability || metadata?.protocol_contract?.capability_family || record.capability || null,
     language: metadata?.language || record.language || null,
-    selected: selectedComponentIds(directory).has(id),
+    selected: directory ? selectedComponentIds(directory).has(id) : false,
     published,
     record,
     metadata,
@@ -468,6 +490,7 @@ function runtimeInfo() {
   return {
     plugin: "@component-method/dsh-console",
     node: process.version,
+    python: process.env.COMPONENT_DSH_PYTHON_BIN || "python3",
     dshVersion: dsh?.dependencies?.["@deepseek-ai/dsh"] ?? null,
     releaseRoot: process.env.COMPONENT_METHOD_RELEASE_ROOT ?? null,
     runRoot: runRoot(),
@@ -517,6 +540,7 @@ function startJob(payload) {
 
   const jobId = randomUUID().replaceAll("-", "").slice(0, 16);
   const logDirectory = join(runRoot(), "_console_jobs");
+  mkdirSync(logDirectory, { recursive: true });
   const logPath = join(logDirectory, `${jobId}.log`);
   const python = process.env.COMPONENT_DSH_PYTHON_BIN || "python3";
   const args = [
@@ -536,7 +560,7 @@ function startJob(payload) {
   const log = createWriteStream(logPath, { flags: "a" });
   const child = spawn(python, args, {
     cwd: methodRoot(),
-    env: process.env,
+    env: { ...process.env, COMPONENT_METHOD_RUN_ROOT: runRoot() },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.pipe(log);
@@ -544,6 +568,7 @@ function startJob(payload) {
 
   const job = {
     id: jobId,
+    root: runRoot(),
     taskId,
     blocks,
     status: "running",
@@ -675,13 +700,15 @@ function dispatch(req, res, pathname) {
     return;
   }
   if (req.method === "GET" && parts[0] === "jobs" && parts.length === 2) {
-    const job = jobs.get(parts[1]);
+    const candidate = jobs.get(parts[1]);
+    const job = candidate?.root === runRoot() ? candidate : undefined;
     return job === undefined
       ? sendJson(res, 404, { error: "job not found" })
       : sendJson(res, 200, jobRow(job));
   }
   if (req.method === "POST" && parts[0] === "jobs" && parts.length === 3 && parts[2] === "cancel") {
-    const job = jobs.get(parts[1]);
+    const candidate = jobs.get(parts[1]);
+    const job = candidate?.root === runRoot() ? candidate : undefined;
     if (job === undefined) return sendJson(res, 404, { error: "job not found" });
     job.child.kill("SIGTERM");
     return sendJson(res, 200, { jobId: job.id, status: "cancelling" });
@@ -691,6 +718,7 @@ function dispatch(req, res, pathname) {
 }
 
 export function apply(ctx) {
+  registerWorkspaceTools(ctx, methodRoot);
   ctx.effect(
     () =>
       ctx.webServer.register({
@@ -705,7 +733,15 @@ export function apply(ctx) {
           }
           try {
             const url = new URL(req.url, "http://localhost");
-            dispatch(req, res, url.pathname);
+            const session = url.searchParams.get("sessionId");
+            if (session === null) return dispatch(req, res, url.pathname);
+            let root;
+            try {
+              root = sessionWorkspace(ctx.workspaceRegistry, session);
+            } catch {
+              return sendJson(res, 404, { error: "未找到会话所属工作区" });
+            }
+            return workspaceScope.run(root, () => dispatch(req, res, url.pathname));
           } catch (error) {
             sendJson(res, 500, { error: String(error.message || error) });
           }

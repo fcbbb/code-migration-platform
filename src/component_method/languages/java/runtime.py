@@ -17,7 +17,7 @@ public class TraceRunner {
     LaunchingConnector connector = Bootstrap.virtualMachineManager().defaultConnector();
     Map<String, Connector.Argument> config = connector.defaultArguments();
     config.get("main").setValue(args[0]);
-    config.get("options").setValue("-cp /work/classes");
+    config.get("options").setValue("-cp /work/classes:/java-deps/*");
     VirtualMachine vm = connector.launch(config);
     MethodEntryRequest request = vm.eventRequestManager().createMethodEntryRequest();
     request.addClassExclusionFilter("java.*");
@@ -69,7 +69,7 @@ def prepare_smoke(backend, artifact, case, workspace):
     sources += ["/smoke/" + f.path for f in case.files if f.path.endswith(".java")]
     (workspace / "driver/TraceRunner.java").write_text(OBSERVER, encoding="utf-8")
     body = f'''report['toolchain']['compiler'] = command(['javac', '-version'], 'compiler-version')
-command(['javac', '-g', '-d', '/work/classes'] + {sources!r}, 'component-build')
+command(['javac', '-proc:none', '-classpath', '/java-deps/*', '-g', '-d', '/work/classes'] + {sources!r}, 'component-build')
 command(['javac', '--add-modules', 'jdk.jdi', '-d', '/work/observer', '/driver/TraceRunner.java'], 'observer-build')
 command(['java', '--add-modules', 'jdk.jdi', '-cp', '/work/observer', 'TraceRunner', {main!r}], 'smoke')
 trace = pathlib.Path('/work/trace.log')

@@ -2,6 +2,7 @@
 # Start the DSH Web console for the Component Method pipeline.
 #
 #   ./tools/start_dsh_console.sh
+#   ./tools/start_dsh_console.sh --check  # sync dependencies and check runtime only
 #   ./tools/start_dsh_console.sh --port 8080 --open
 #   ./tools/start_dsh_console.sh --run-root /path/to/work
 #
@@ -16,6 +17,7 @@ cd "$REPO"
 PORT="${DSH_WEB_PORT:-3080}"
 HOST="${DSH_WEB_HOST:-127.0.0.1}"
 OPEN=0
+CHECK=0
 DSH_HOME="${DSH_HOME:-$REPO/work/dsh_web_home}"
 RUN_ROOT="${COMPONENT_METHOD_RUN_ROOT:-$REPO/work}"
 
@@ -24,6 +26,7 @@ while [ $# -gt 0 ]; do
     --port) PORT="$2"; shift 2 ;;
     --host) HOST="$2"; shift 2 ;;
     --open) OPEN=1; shift ;;
+    --check) CHECK=1; shift ;;
     --dsh-home) DSH_HOME="$2"; shift 2 ;;
     --run-root) RUN_ROOT="$2"; shift 2 ;;
     -h|--help)
@@ -37,45 +40,76 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Node 24.9.0: explicit binary, the active PATH, or the usual nvm location.
-if [ -n "${COMPONENT_DSH_NODE_BIN:-}" ]; then
-  NODE="$COMPONENT_DSH_NODE_BIN"
-elif command -v node >/dev/null 2>&1 && [ "$(node --version)" = "v24.9.0" ]; then
-  NODE="$(command -v node)"
-elif [ -x "$HOME/.nvm/versions/node/v24.9.0/bin/node" ]; then
-  NODE="$HOME/.nvm/versions/node/v24.9.0/bin/node"
-else
-  echo "ERROR: Node.js 24.9.0 not found; install it or set COMPONENT_DSH_NODE_BIN" >&2
-  exit 2
-fi
-export COMPONENT_DSH_NODE_BIN="$NODE"
-export PATH="$(dirname "$NODE"):$PATH"
-
-if [ ! -x "$REPO/dsh/node_modules/.bin/dsh" ]; then
-  echo "ERROR: dsh is not installed; run: cd dsh && npm ci && npm run build" >&2
-  exit 2
-fi
-
-# Model environment (optional for read-only UI).
 if [ -f "$REPO/.env" ]; then
   set -a
   # shellcheck disable=SC1091
   . "$REPO/.env"
   set +a
 fi
+
+if ! command -v uv >/dev/null 2>&1; then
+  echo "ERROR: install uv first (macOS: brew install uv)" >&2
+  exit 2
+fi
+export UV_PROJECT_ENVIRONMENT="$REPO/.venv"
+unset VIRTUAL_ENV PYTHONHOME
+uv sync --locked --inexact --python 3.12 --extra multilanguage
+export VIRTUAL_ENV="$UV_PROJECT_ENVIRONMENT"
+export COMPONENT_DSH_PYTHON_BIN="$VIRTUAL_ENV/bin/python"
+export PYTHONPATH="$REPO/src"
+export PYTHONNOUSERSITE=1
+
+NODE="${COMPONENT_DSH_NODE_BIN:-}"
+if [ -z "$NODE" ] && [ -x "${NVM_DIR:-$HOME/.nvm}/versions/node/v24.9.0/bin/node" ]; then
+  NODE="${NVM_DIR:-$HOME/.nvm}/versions/node/v24.9.0/bin/node"
+fi
+NODE="${NODE:-$(command -v node || true)}"
+if [ ! -x "$NODE" ] || [ ! -x "$REPO/dsh/node_modules/.bin/dsh" ]; then
+  echo "ERROR: install Node.js 24.9+ (24.x), then run: cd dsh && npm ci && npm run build" >&2
+  exit 2
+fi
+export COMPONENT_DSH_NODE_BIN="$NODE"
+export COMPONENT_DSH_WEB_RUNTIME=1
+export PATH="$VIRTUAL_ENV/bin:$(dirname "$NODE"):$PATH"
+
+"$COMPONENT_DSH_PYTHON_BIN" - "$CHECK" <<'PYTHON'
+import sys
+import docker
+from component_method.agent_runtime.dsh_headless import DshHeadlessBackend
+from component_method.component_build.extraction.runner import ComponentAgentRunner
+from component_method.component_build.pipeline import build_artifact_library
+from component_method.workflow.workspace_extract import scan
+
+runtime = DshHeadlessBackend(api_key="", base_url="")
+try:
+    runtime.validate_runtime()
+except RuntimeError as error:
+    sys.exit(f"ERROR: {error}")
+print(f"Python {sys.version.split()[0]}: {sys.executable}; Node.js {runtime._node_version()}")
+try:
+    client = docker.from_env(timeout=5)
+    try:
+        client.ping()
+    finally:
+        client.close()
+except (docker.errors.DockerException, OSError) as error:
+    print(f"WARNING: Docker unavailable ({error}); full validation requires Docker.", file=sys.stderr)
+    if sys.argv[1:] == ["1"]:
+        sys.exit(1)
+else:
+    print("Docker: ready")
+PYTHON
+if [ "$CHECK" = 1 ]; then
+  exit 0
+fi
+
 export OPENAI_BASE_URL="${OPENAI_BASE_URL:-${OPENAI_API_BASE:-http://127.0.0.1:1/v1}}"
 export COMPONENT_DSH_MODEL="${COMPONENT_DSH_MODEL:-${MODEL_NAME:-dummy}}"
 
-export PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 export DSH_HOME
 export DSH_TELEMETRY_MODE=DISABLED
 export COMPONENT_METHOD_RUN_ROOT="$RUN_ROOT"
 export COMPONENT_DSH_METHOD_ROOT="$REPO"
-export COMPONENT_DSH_PYTHON_BIN="${COMPONENT_DSH_PYTHON_BIN:-$REPO/.venv/bin/python}"
-if [ ! -x "$COMPONENT_DSH_PYTHON_BIN" ]; then
-  COMPONENT_DSH_PYTHON_BIN="$(command -v python3)"
-fi
-
 # The release root is optional for the UI; it only appears in the runtime panel
 # and is needed by the full pipeline.  Use the sibling layout when present.
 if [ -d "$(dirname "$REPO")/offline_artifacts" ]; then

@@ -117,6 +117,7 @@ test("host plugin registers the API prefix and serves run artifacts and componen
 
   const routes = [];
   const ctx = {
+    tools: { register() {} },
     connection: { requestRejection: () => undefined },
     effect(fn) {
       fn();
@@ -130,7 +131,7 @@ test("host plugin registers the API prefix and serves run artifacts and componen
   };
 
   assert.equal(hostName, "component-method-console");
-  assert.deepEqual(hostInject, ["webServer", "connection"]);
+  assert.deepEqual(hostInject, ["webServer", "connection", "workspaceRegistry", "tools", "jobs"]);
   applyHost(ctx);
 
   assert.equal(routes.length, 1);

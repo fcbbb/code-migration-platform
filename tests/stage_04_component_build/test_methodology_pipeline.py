@@ -511,6 +511,16 @@ def test_pipeline_cli_with_fixtures(tmp_path: Path, capsys):
     assert json.loads((library / "manifest.json").read_text())["component_count"] == 1
 
 
+def test_history_paths_stay_in_example(tmp_path: Path):
+    example = _example(tmp_path)
+    path = example / "example.json"
+    metadata = json.loads(path.read_text())
+    metadata["workspace"] = "../.."
+    path.write_text(json.dumps(metadata))
+    with pytest.raises(CorpusError, match="escapes migration corpus"):
+        load_corpus(tmp_path)
+
+
 def test_corpus_policy_is_declared_per_scenario(tmp_path: Path):
     history = tmp_path / "history"
     _example(

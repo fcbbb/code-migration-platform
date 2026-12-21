@@ -417,7 +417,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ComponentDetail({ selection, onClose }) {
+    function ComponentDetail({ selection, onClose, scope }) {
       const [detail, setDetail] = React.useState(null);
       const [error, setError] = React.useState("");
       React.useEffect(() => {
@@ -426,7 +426,7 @@ window.__ModuleLoader__.load({
         setDetail(null);
         setError("");
         api(
-          `/components/${encodeURIComponent(selection.taskId)}/${encodeURIComponent(selection.bundleId)}`,
+          `/components/${encodeURIComponent(selection.taskId)}/${encodeURIComponent(selection.bundleId)}${scope}`,
         )
           .then((payload) => {
             if (!cancelled) setDetail(payload);
@@ -437,7 +437,7 @@ window.__ModuleLoader__.load({
         return () => {
           cancelled = true;
         };
-      }, [selection]);
+      }, [selection, scope]);
 
       if (!selection) return null;
       const metadata = detail?.metadata || {};
@@ -502,7 +502,8 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ComponentLibraryPage() {
+    function ComponentLibraryPage({ sessionId }) {
+      const scope = `?sessionId=${encodeURIComponent(sessionId)}`;
       const [data, setData] = React.useState(null);
       const [error, setError] = React.useState("");
       const [loading, setLoading] = React.useState(true);
@@ -514,14 +515,14 @@ window.__ModuleLoader__.load({
         setLoading(true);
         setError("");
         try {
-          const payload = await api("/components");
+          const payload = await api(`/components${scope}`);
           setData(payload);
         } catch (exc) {
           setError(String(exc.message || exc));
         } finally {
           setLoading(false);
         }
-      }, []);
+      }, [scope]);
 
       React.useEffect(() => {
         refresh();
@@ -755,7 +756,7 @@ window.__ModuleLoader__.load({
             }),
           ),
           h(ComponentDetail, {
-            selection,
+            scope, selection,
             onClose: () => setSelection(null),
           }),
         ),
@@ -793,8 +794,10 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function LibraryPageSafe() {
-      return h(LibraryErrorBoundary, null, h(ComponentLibraryPage));
+    function LibraryPageSafe({ useSessions }) {
+      const sessionId = useSessions(state => Object.values(state.byId).find(row => row.retainedBy.mainView > 0)?.id);
+      if (!sessionId) return h("div", { className: "cm-library" }, "请先在 DSH 工作区打开会话");
+      return h(LibraryErrorBoundary, { key: sessionId }, h(ComponentLibraryPage, { sessionId }));
     }
 
     function resultValue(props) {
@@ -840,7 +843,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!sessionId) return undefined;
         let cancelled = false;
-        api(`/sessions/${encodeURIComponent(sessionId)}/result`)
+        api(`/sessions/${encodeURIComponent(sessionId)}/result?sessionId=${encodeURIComponent(sessionId)}`)
           .then((payload) => {
             if (!cancelled) setResult(payload);
           })

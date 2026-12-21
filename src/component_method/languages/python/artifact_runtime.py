@@ -15,16 +15,23 @@ def prepare_smoke(backend, artifact, case, workspace):
                       and u.display_name in {"__init__", "__new__"}]
         targets[name] = [("/artifact/" + u.file_id, u.display_name,
                           [u.span.start_line, u.metadata.get("definition_line", u.span.start_line)]) for u in frames]
-    module = case.metadata.get("module", artifact.files[0].path.removesuffix(".py").replace("/", "."))
-    if not all(part.isidentifier() for part in module.split(".")):
+    # Older drafts put descriptive metadata here. Never execute commands or
+    # install dependencies supplied by the model.
+    runtime = artifact.runtime
+    if not isinstance(runtime, dict) or runtime.keys() - {"module", "dependencies"}:
+        raise ValueError("Python artifacts may not supply runtime commands")
+    dependencies = runtime.get("dependencies", [])
+    if not isinstance(dependencies, list) or not all(isinstance(d, str) for d in dependencies):
+        raise ValueError("invalid Python dependency metadata")
+    default = artifact.files[0].path.removesuffix(".py").replace("/", ".")
+    module = case.metadata.get("module", runtime.get("module", default))
+    if not isinstance(module, str) or not all(part.isidentifier() for part in module.split(".")):
         raise ValueError("invalid component module name")
     test_file = case.metadata.get("test_file", case.files[0].path)
     if test_file not in {f.path for f in case.files}:
         raise ValueError("smoke module is missing")
-    if artifact.runtime:
-        raise ValueError("Python artifacts may not supply runtime commands")
     body = f'''import importlib, importlib.util
-sys.path[:0] = ['/artifact', '/repository', '/smoke']
+sys.path[:0] = ['/artifact', '/artifact/src', '/repository', '/repository/src', '/smoke', '/python-deps']
 observed = set()
 targets = {targets!r}
 def observe(frame, event, arg):

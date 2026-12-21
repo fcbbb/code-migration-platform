@@ -30,6 +30,7 @@ from component_method.agent_runtime.stage_plane import (
     stage_runtime_reason,
 )
 
+from ..scheduling import scheduled_agent
 from ..workspace import COMPONENT_DIRECTORY, TASK_RUNTIME_ACTIVATION, prepare_component_mount
 from ..submission import CHECKER_PATH, OUTPUT_DIRECTORY, file_submission_instructions, load_submission
 
@@ -413,6 +414,7 @@ class ComponentAgentRunner:
             },
         )
 
+    @scheduled_agent
     def run_workspace_agent(
         self,
         *,

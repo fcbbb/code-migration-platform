@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import time
 
+import pytest
+
 from component_method.agent_runtime.contracts import AgentRunRequest
 from component_method.agent_runtime.dsh_headless import DshHeadlessBackend
 from component_method.component_build.extraction.runner import ComponentAgentRunner
@@ -258,3 +260,21 @@ def test_component_runner_default_output_budget_is_32k(monkeypatch, tmp_path):
         repository_root=tmp_path,
     )
     assert runner.backend.max_output_tokens == 32_768
+
+
+@pytest.mark.parametrize("version, web, accepted", [
+    ("24.9.0", False, True), ("24.22.2", False, False), ("24.22.2", True, True),
+    ("24.8.0", True, False), ("25.0.0", True, False),
+])
+def test_web_node_compatibility_does_not_change_experiment_pin(tmp_path, version, web, accepted):
+    root, node, dsh = _make_runtime(tmp_path)
+    node.write_text(f"#!/bin/sh\necho v{version}\n")
+    backend = DshHeadlessBackend(
+        api_key="", base_url="", dsh_root=root, node_bin=node, dsh_bin=dsh,
+        host_environment={"COMPONENT_DSH_WEB_RUNTIME": "1"} if web else {},
+    )
+    if accepted:
+        backend.validate_runtime()
+    else:
+        with pytest.raises(RuntimeError, match="requires Node.js"):
+            backend.validate_runtime()

@@ -1,6 +1,10 @@
 """Shared extraction, review, repair, and publication for artifact components."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+from threading import local
+
+from .scheduling import progress
 
 from component_method.component_build.extraction.service import extract_components
 from component_method.component_build.repair.artifacts import repair_artifact_with_agent
@@ -12,13 +16,20 @@ from component_method.languages.contracts import contained_path
 
 
 def build_artifact_library(*, packets, repository, agent_runner, output_dir, review_runner=None,
-                           max_repairs=0, executor=None, repository_id="", source_commit=""):
+                           max_repairs=0, executor=None, repository_id="", source_commit="", library_dir=None, packet_workers=1):
     """Run every language through the same source-grounded, task-blind gates."""
     output_dir.mkdir(parents=True, exist_ok=True)
     review_runner = review_runner or agent_runner
     accepted, results = [], []
-    source_backends: dict[str, CachingSourceBackend] = {}
-    for packet in packets:
+    workers = local()
+
+    def process_packet(packet):
+        # CachingSourceBackend changes repository and unit caches during requests.
+        if not hasattr(workers, "backends"):
+            workers.backends = {}
+        source_backends = workers.backends
+        accepted, results = [], []
+        progress(f"[Packet] {packet['packet_id']} 开始抽取")
         language = packet.get("language")
         packet_backend = None
         if isinstance(language, str):
@@ -67,9 +78,28 @@ def build_artifact_library(*, packets, repository, agent_runner, output_dir, rev
                             "status": validation["status"]})
             if validation["status"] == "validated":
                 accepted.append({"component": component, "validation": validation})
-    library = publish_artifact_library(accepted, output_dir / "library", repository=repository_id,
-                                       source_commit=source_commit)
+            progress(f"[验证] {packet['packet_id']}/{draft.component_id}: {validation['status']}")
+        progress(f"[Packet] {packet['packet_id']} 结束，验证通过 {len(accepted)}")
+        return accepted, results
+
+    packets = list(packets)
+    if len({p["packet_id"] for p in packets}) != len(packets):
+        raise ValueError("duplicate packet_id")
+    # Only the coordinator publishes. map preserves input order even if later
+    # packets finish first; other pipeline callers stay serial by default.
+    if packet_workers > 1 and len(packets) > 1:
+        with ThreadPoolExecutor(max_workers=min(packet_workers, len(packets))) as pool:
+            batches = list(pool.map(process_packet, packets))
+    else:
+        batches = map(process_packet, packets)
+    for components, records in batches:
+        accepted.extend(components)
+        results.extend(records)
+    library = None
+    if accepted or library_dir is None:
+        library = publish_artifact_library(accepted, library_dir or output_dir / "library",
+                                           repository=repository_id, source_commit=source_commit)
     summary = {"schema": "artifact-pipeline-result-v2", "task_blind": True,
-               "results": results, "published_count": len(accepted), "library": str(library)}
+               "results": results, "published_count": len(accepted), "library": str(library) if library else None}
     (output_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
     return summary

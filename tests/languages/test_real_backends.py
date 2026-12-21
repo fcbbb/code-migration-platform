@@ -157,3 +157,16 @@ def test_overloads_have_distinct_runtime_evidence(language, tmp_path):
         process, _ = execute_invocation(invocation, tmp_path / "run", RepositoryContext(repository, runtime_image=image))
         assert process.returncode == 0, process.to_json()
         assert {o.entrypoint_id: o.executed for o in backend.parse_observations(invocation, process)} == {"integer": True, "double": False}
+
+
+def test_python_descriptive_runtime_is_not_a_command(tmp_path):
+    artifact, case = example("python")
+    backend = default_registry().resolve({"language": "python"}).single()
+    artifact = replace(artifact, files=tuple(replace(f, path="src/" + f.path) for f in artifact.files),
+                       runtime={"module": "common", "dependencies": ["werkzeug"]})
+    backend.prepare_smoke(artifact, replace(case, metadata={}), tmp_path)
+    driver = next((tmp_path / "driver").glob("*.py")).read_text()
+    assert "/artifact/src" in driver and "import_module('common')" in driver
+    assert "werkzeug" not in driver
+    with pytest.raises(ValueError, match="runtime commands"):
+        backend.prepare_smoke(replace(artifact, runtime={"command": "unexpected"}), case, tmp_path)

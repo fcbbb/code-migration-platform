@@ -51,7 +51,7 @@ python -m pip install -e '.[embeddings,test]'
 参考环境使用 CPU-only PyTorch。不要直接用裸 `pip install` 安装全部 extras，
 否则 Linux 默认软件源可能同时下载不需要的 CUDA 和 `nvidia-*` 运行库。
 
-DSH 后端固定使用 Node.js 24.9.0 和 `@deepseek-ai/dsh` 0.2.2-rc.1。
+独立实验的 DSH 后端固定使用 Node.js 24.9.0 和 `@deepseek-ai/dsh` 0.2.2-rc.1。
 在 WSL 中先加载 Linux 侧 NVM，再安装固定 lockfile 并构建受控工具：
 
 ```bash
@@ -72,7 +72,7 @@ cd ..
 `run()` 和 `runtime_identity()`，再用 `register_agent_backend()` 注册名称即可；组件
 抽取、检索、任务执行、preflight 和 batch identity 不需要增加后端分支。
 
-模型服务通过环境变量配置。将 `.env.example` 复制为 Git 忽略的 `.env`，
+以下环境变量仅用于独立命令行流程；DSH Web 使用当前会话的模型设置。将 `.env.example` 复制为 Git 忽略的 `.env`，
 填写接口地址和密钥后加载到当前 shell：
 
 ```bash
@@ -165,37 +165,75 @@ python -m component_method.workflow.run_stage \
 
 ## DSH Web 控制台
 
+首次运行需安装 uv、Node.js 24.x（最低 24.9.0）并在 `dsh/` 下执行 `npm ci && npm run build`。启动时 uv 按 `uv.lock` 自动创建或同步项目 `.venv`（Python 3.12，含多语言依赖），无需激活环境。Web 和后台抽取统一使用 `.venv/bin/python`，不会回退到系统 Python。首次同步可能需要联网。
+
+```bash
+./tools/start_dsh_console.sh --check  # 只同步和检查，不启动服务
+./tools/start_dsh_console.sh          # 同步、检查并启动 Web
+```
+
+Docker 不可用时 `--check` 会失败；正常启动会警告，但仍可使用 Web 与离线扫描。在 DSH 中打开已有目录并新建会话。无需另建工作区配置。工作区是 DSH 注册的目录，不是终端 `cd` 后的路径。仅打开可信目录。
+
+```text
+<工作区>/
+  projects/<项目>/                         普通组件抽取的源码项目
+  migrations/<场景>/history/index.json      冻结迁移语料索引
+  migrations/<场景>/history/examples/       含 before/after 文件角色、元数据和上下文包
+  migrations/<场景>/tasks/                  待迁移任务，不作为示例
+  libraries/migration/<场景>/               审核发布后的迁移组件库
+  .agent/migration/<场景>/runs/              扫描和抽取记录
+  .agent/tasks/<任务>/outputs/full_library/ 普通组件库
+```
+
+### 从源码抽取普通组件
+
+直接在 DSH 打开源码仓库（如 `flask/`）并新建会话，无需创建 `projects/`。在「设置 → 模型」添加 OpenAI Chat Completions 提供商，保存 API 地址、密钥和模型，在会话中选择该模型。普通抽取与迁移抽取在提交任务时读取当前选择，不需要在 `.env` 重复配置，不支持的协议会明确报错。
+
+对话示例：“扫描当前仓库，只扫描不抽取。” 确认候选数量后输入：“对工作仓库提取共性组件。” 直接打开仓库时省略 `project` 或使用仓库目录名，`.agent/` 位于仓库根目录，扫描排除该目录。建议将 `.agent/` 加入本地 Git 忽略规则，避免提交源码快照和运行记录。
+
+多项目模式仍可将源码放在 `projects/demo/`，在 DSH 打开包含 `projects/` 的上一级目录。无需准备 `offline_artifacts`、任务配置、向量或迁移示例。在对话框中输入：
+
+- “扫描 demo 的 Python 源码，列出普通组件候选，不调用抽取模型。”（`component_extract`，`scan_only=true`）
+- “从 demo 抽取普通组件，审核验证后发布，告诉我发布数量和库路径。”（`component_extract`）
+
+默认按已安装的语言后端自动识别仓库中的 Python、C/C++ 和 Java 源码，混合仓库同时扫描多种语言。启动脚本自动安装 `multilanguage` 解析依赖。仅在限定范围时传 `languages`，例如 `["cpp", "java"]`。扫描按语言分别用代码克隆、语法结构和协议关系召回跨文件候选，不使用实验版语义向量。单文件或相似性不足会返回 `no_candidates`，不调用抽取模型。
+
+完整抽取需要上述 Node.js 24.x 环境、已构建的 DSH 插件、Docker 和上述 DSH 会话模型配置。无需指定语言、镜像或并发参数。只扫描不启动 Docker。完整抽取依据候选包选择验证镜像：纯 Python 使用通用工具镜像；有 C/C++ 或 Java 包时，首次自动构建共享工具链镜像，后续按基础镜像 ID 和构建配方复用。首次构建需要联网访问镜像源和 Debian 软件源，构建上下文不包含项目源码。工具链检查通过后才启动抽取 Agent。`inputs/runtime.json` 记录本次镜像 ID、语言和构建文件。Docker 部署时，工作区必须在宿主机和容器内以相同绝对路径可写挂载。
+
+每次运行创建独立的 `.agent/tasks/source-<项目>-<随机标识>/`，扫描和模型使用筛选后的源码快照，不修改原项目。可用 DSH 的 `job_output` 查看任务结果。仅审核和运行验证通过的组件出现在“共性组件”面板，重复运行不会覆盖旧库。
+
+完整抽取会重新读取源码以核对摘要。如果项目、语言列表、源码摘要和扫描版本匹配，且候选与上下文包文件通过摘要检查，则复用已完成的只扫描任务，跳过 AST、克隆分析和候选召回。`reused_scan` 指向原扫描任务；旧版无校验信息的任务不会命中。显式“只扫描”会重新生成候选。
+
+直接启动 `./tools/start_dsh_console.sh --port 3081` 即可。每个普通抽取任务默认同时处理 3 个包，组件 Agent、依赖准备和烟测默认共享 3 个执行槽。只有调整限额时才需要设置 `COMPONENT_PACKET_WORKERS` 和 `COMPONENT_MAX_ACTIVE_AGENTS`（正整数）。文件锁位于 `~/.cache/component-method/slots`，共享主目录的进程应使用相同的全局限额。展开后台任务可查看排队、抽取、审核和验证进度。
+
+默认 Python 镜像无需按仓库重建。对于根目录含 `pyproject.toml` 和 `uv.lock` 的单项目仓库，完整抽取在模型调用前用 `uv` 离线校验并导出运行依赖，不包含开发组。首次准备依赖时，隔离的安装容器会请求公开 PyPI，仅安装锁定且带哈希的 wheel，不挂载源码。安装结果按镜像 ID 和依赖清单缓存在 `~/.cache/component-method/python-deps`，烟测只读挂载，仍然断网。仅扫描时不准备依赖。没有这对文件时，可使用每行精确锁定版本和 SHA256 的 `requirements.txt`，不会自动安装未锁定依赖。
+
+C/C++ 使用 C++ 后端，保留根目录 `compile_commands.json` 中支持的编译参数和仓库内头文件路径。Java 自动挂载仓库根目录 `lib/`、`libs/` 中的本地 JAR。工具会识别常见构建文件，但不会执行仓库的构建脚本或自动下载 Maven、Gradle、Conan、vcpkg 依赖。需要额外系统库、私有依赖或指定工具链时，管理员可用 `COMPONENT_MULTILANGUAGE_IMAGE` 覆盖自动选择；自定义镜像需自带 Python 驱动环境及相应依赖。
+
+### 从历史示例抽取迁移组件
+
+离线体验：把 `migration_scenario_validation/v3/ipp_vsipl/history/` 中的 `index.json` 和 `examples/` 复制到工作区 `migrations/ipp_vsipl/history/`。在同一会话依次输入：
+
+1. “用 component_workspace_inspect 列出工作区项目和迁移示例。”
+2. “用 migration_extract 校验 ipp_vsipl 示例，设置 scan_only=true。” 校验不调用模型。
+3. “根据 ipp_vsipl 的历史示例抽取并发布迁移组件。” 需要配置模型、API 地址、密钥和抽取运行环境。通过 DSH 后台任务查看结果。
+
+目前只支持已有 `migration-history-corpus-v1` 格式，散装代码对不能直接用于抽取。会话由 DSH 管理；`--run-root` 仅用于兼容未指定会话的旧 API，不会覆盖当前会话的目录。
+
 项目附带一个 DSH Web 插件 `dsh/plugins/component-method-console`。它不 fork
 DSH 前端，而是在 `dsh web` 的左侧栏增加一个 **“共性组件”** 全局入口：
 
 - 点击后主内容区切换为中文的共性组件管理页；
-- 展示 `work/tasks/<task_id>/outputs/full_library/` 下所有已发布组件；
+- 展示当前会话工作区的普通组件和迁移组件；
 - 支持按任务分组、搜索、能力过滤和组件详情；
 - 不再使用旧的 `CM` 按钮或右侧栏 `Pipeline` 页签；
 - 保留 `component_run_stage` / `component_check_submission` 工具卡片、
   turn-tail 结果卡和设置页运行时信息。
 
-准备 `DSH_HOME` profile 并启动：
-
-```bash
-PATH="$NODE24/bin:$PATH" PYTHONPATH=src \
-python3 -m component_method.web_profile \
-  --profile component-method-web \
-  --dsh-home /tmp/cm-dsh-home
-
-DSH_HOME=/tmp/cm-dsh-home \
-PATH="$NODE24/bin:$PATH" \
-COMPONENT_METHOD_RUN_ROOT=/path/to/work \
-node dsh/node_modules/.bin/dsh \
-  --profile component-method-web \
-  --patch dsh/profiles/component-method-web/cordis.patch.yml \
-  --host 127.0.0.1 --port 3080 --no-open
-```
-
 无模型验收：
 
 ```bash
-PATH="$NODE24/bin:$PATH" PYTHONPATH=src python3 tools/verify_dsh_console.py
+.venv/bin/python tools/verify_dsh_console.py
 ```
 
 详细说明见 `dsh/plugins/component-method-console/README.md`。

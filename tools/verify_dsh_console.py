@@ -55,9 +55,11 @@ def node_binary() -> Path:
         [str(candidate), "--version"], capture_output=True, text=True, timeout=15
     )
     version = completed.stdout.strip().removeprefix("v")
-    if completed.returncode != 0 or version != PINNED_NODE:
+    from component_method.agent_runtime.dsh_headless import web_node_supported
+
+    if completed.returncode != 0 or not web_node_supported(version):
         raise RuntimeError(
-            f"node must be {PINNED_NODE}; {candidate} reports {version or 'error'}"
+            f"node must be 24.x >= {PINNED_NODE}; {candidate} reports {version or 'error'}"
         )
     return candidate
 
@@ -229,11 +231,11 @@ def main(argv: list[str] | None = None) -> int:
     process = None
     log = None
     try:
+        sys.path.insert(0, str(REPOSITORY / "src"))
         node = node_binary()
         work = write_fixture(root)
         env = base_environment(node, work)
 
-        sys.path.insert(0, str(REPOSITORY / "src"))
         from component_method.web_profile import prepare_web_profile
 
         prepared = prepare_web_profile(

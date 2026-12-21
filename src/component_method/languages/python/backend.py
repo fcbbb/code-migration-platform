@@ -19,7 +19,7 @@ from ..artifacts import ArtifactSupport
 
 
 EXCLUDED_DIRS = {
-    ".git", ".venv", "venv", "__pycache__", "site-packages", "node_modules",
+    ".git", ".agent", ".venv", "venv", "__pycache__", "site-packages", "node_modules",
     "build", "dist", "vendor", "third_party", "generated", "test", "tests",
 }
 
@@ -231,7 +231,7 @@ class PythonBackend(ArtifactSupport):
         return prepare_smoke(self, artifact, case, workspace)
 
     def agent_instructions(self, role):
-        return "Python files use .py. Smoke files define run(common); metadata.module names the component module. Entrypoint signatures must match extracted source units."
+        return "Python files use .py. Leave artifact.runtime empty; put dependency notes in artifact.metadata. Smoke files define run(common); metadata.module names the component module. Entrypoint signatures must match extracted source units."
 
     def toolchain_probes(self):
         return (("python3", "--version"),)

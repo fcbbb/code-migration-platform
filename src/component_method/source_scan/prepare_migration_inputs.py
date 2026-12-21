@@ -17,11 +17,15 @@ the pipeline (extract/curate/publish/retrieval) is unchanged.
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 from pathlib import Path
 from typing import Any
 
-from component_method.workflow.experiment_common import PROJECT, ROOT, load_json, write_json
+from component_method.runtime_paths import resolve_release_path
+from component_method.workflow.json_io import load_json, write_json
+
+ROOT = Path(os.environ.get("COMPONENT_METHOD_TASK_ROOT", Path.cwd())).resolve()
 
 DEFAULT_EXCLUDED_DIRS = {
     ".git",
@@ -110,10 +114,7 @@ def _workspace_digest(files: list[Path], workspace: Path) -> tuple[str, list[str
 
 def _workspace_from_config(config: dict[str, Any]) -> Path:
     workspace = Path(str(config.get("repository_root") or "")).expanduser()
-    if not workspace.is_absolute():
-        workspace = (PROJECT / workspace).resolve()
-    else:
-        workspace = workspace.resolve()
+    workspace = resolve_release_path(workspace)
     if not workspace.is_dir():
         raise RuntimeError(f"migration workspace is missing: {workspace}")
     return workspace

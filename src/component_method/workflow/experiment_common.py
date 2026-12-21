@@ -7,23 +7,10 @@ import os
 from typing import Any
 
 from component_method.runtime_paths import release_root
+from component_method.workflow.json_io import load_json, write_json
 
 PROJECT = release_root()
 ROOT = Path(os.environ.get("COMPONENT_METHOD_TASK_ROOT", Path.cwd())).resolve()
-
-
-def load_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(path)
 
 
 def sha256(path: Path) -> str:

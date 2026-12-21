@@ -6,6 +6,7 @@ from collections.abc import Mapping
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -47,6 +48,11 @@ PLUGIN_PACKAGES = {
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def web_node_supported(version: str | None) -> bool:
+    match = re.fullmatch(r"24\.(\d+)\.\d+", version or "")
+    return bool(match and int(match[1]) >= 9)
 
 
 class DshHeadlessBackend:
@@ -143,10 +149,11 @@ class DshHeadlessBackend:
         }
 
     def validate_runtime(self) -> None:
-        if self._node_version() != PINNED_NODE_VERSION:
-            raise RuntimeError(
-                f"DSH requires Node.js {PINNED_NODE_VERSION}; found {self._node_version() or 'none'}"
-            )
+        version = self._node_version()
+        web = self.host_environment.get("COMPONENT_DSH_WEB_RUNTIME") == "1"
+        if version != PINNED_NODE_VERSION and not (web and web_node_supported(version)):
+            required = "24.x >= 24.9.0" if web else PINNED_NODE_VERSION
+            raise RuntimeError(f"DSH requires Node.js {required}; found {version or 'none'}")
         if self._dsh_version() != PINNED_DSH_VERSION:
             raise RuntimeError(
                 f"DSH package must be {PINNED_DSH_VERSION}; found {self._dsh_version() or 'none'}"
