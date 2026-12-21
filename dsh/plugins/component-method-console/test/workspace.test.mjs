@@ -155,3 +155,33 @@ test('empty model arguments select current or sole project and auto-discover lan
   await assert.rejects(call('b', 'component_extract', args), /未知源码项目/);
   await assert.rejects(call('a', 'component_extract', { ...args, project: 'wrong' }), /未知源码项目/);
 });
+
+test('migration_run registers and queues a project without a predefined task', async t => {
+  const { call, a, job } = setup(t, {
+    settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers: {
+      demo: { api: 'openai-completions', baseURL: 'https://example.test', apiKeyEnv: 'REF' },
+    } } }] }, credentials: { resolve: async () => ({ value: 'fixture' }) },
+  });
+  mkdirSync(join(a, '.git'), { recursive: true });
+  const model = { current: () => ({ provider: 'demo', model: 'test' }) };
+  const args = { scenario: 'c_to_cpp17' };
+  await call('a', 'migration_run', args, model);
+  assert.equal(job().owner, 'a');
+  await assert.rejects(call('a', 'migration_run', { ...args, mode: 'unknown' }, model), /无效迁移模式/);
+  await call('a', 'migration_run', { ...args, mode: '', resume_run_id: '' }, model);
+
+  const probe = join(a, 'print-args');
+  writeFileSync(probe, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  const previous = process.env.COMPONENT_DSH_PYTHON_BIN;
+  t.after(() => {
+    if (previous === undefined) delete process.env.COMPONENT_DSH_PYTHON_BIN;
+    else process.env.COMPONENT_DSH_PYTHON_BIN = previous;
+  });
+  process.env.COMPONENT_DSH_PYTHON_BIN = probe;
+  await call('a', 'migration_run', { ...args, mode: 'batch' }, model);
+  let output = '';
+  const result = await job().run({ append: text => { output += text; } }).done;
+  assert.equal(result.status, 'completed', output);
+  assert.ok(output.split('\n').includes('--mode=batch'));
+  assert.ok(!output.includes('--resume-run'));
+});

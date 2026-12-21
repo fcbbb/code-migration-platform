@@ -7,6 +7,7 @@ import {
   decodeDockerStream,
   containsCompletionMarker,
   cwdOrFallback,
+  execUser,
   firstEffectiveLine,
   submissionCheckerCommand,
 } from "../dist/index.js";
@@ -93,4 +94,20 @@ test("invalid cwd can fall back explicitly to the configured container cwd", () 
   assert.equal(cwdOrFallback("/testbed/component_bundle"), "/testbed/component_bundle");
   delete process.env.COMPONENT_DSH_DEFAULT_CWD;
   assert.throws(() => cwdOrFallback("/host/workspace/dsh"), /outside the allowed/);
+});
+
+
+test('migration exec identity must match the non-root container, other tasks keep default', t => {
+  const previous = process.env.COMPONENT_DSH_EXEC_USER;
+  t.after(() => {
+    if (previous === undefined) delete process.env.COMPONENT_DSH_EXEC_USER;
+    else process.env.COMPONENT_DSH_EXEC_USER = previous;
+  });
+  delete process.env.COMPONENT_DSH_EXEC_USER;
+  assert.equal(execUser('501:501'), '10001:10001');
+  process.env.COMPONENT_DSH_EXEC_USER = '501:501';
+  assert.equal(execUser('501:501'), '501:501');
+  assert.throws(() => execUser('502:502'), /must match/);
+  process.env.COMPONENT_DSH_EXEC_USER = '0:0';
+  assert.throws(() => execUser('0:0'), /non-root/);
 });

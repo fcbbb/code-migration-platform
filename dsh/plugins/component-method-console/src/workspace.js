@@ -75,16 +75,21 @@ export function inspectWorkspace(root) {
   return {
     currentProject: direct ? basename(root) : null,
     projects: direct ? [basename(root), ...children] : children,
-    migrations: folders(root, 'migrations').map(scenario => {
+    migrations: [...new Set([
+      ...folders(root, 'migrations'), ...folders(root, 'reports', 'migrations'),
+      ...folders(root, '.agent', 'corpus', 'migrations'), ...folders(root, 'libraries', 'migration'),
+    ])].sort().map(scenario => {
       const base = ['migrations', scenario];
       const tasks = folders(root, ...base, 'tasks');
+      const runs = folders(root, 'reports', 'migrations', scenario);
       return {
         scenario,
         examples: folders(root, ...base, 'history', 'examples'),
         pairedExamples: folders(root, ...base, 'examples').filter(name => !name.startsWith('.')),
         indexed: existsSync(localPath(root, ...base, 'history', 'index.json')),
         tasks,
-        runs: tasks.map(task => ({ task, versions: folders(root, 'reports', 'migrations', scenario, task) })),
+        corpus: folders(root, '.agent', 'corpus', 'migrations', scenario).filter(id => /^[a-f0-9]{32}$/.test(id)),
+        runs: [...new Set([...tasks, ...runs])].map(task => ({ task, versions: folders(root, 'reports', 'migrations', scenario, task) })),
       };
     }),
     publishedProjects, legacy,
@@ -94,18 +99,20 @@ export function inspectWorkspace(root) {
 }
 
 function migrationBase(root, scenario) {
-  if (typeof scenario !== 'string' || !folders(root, 'migrations').includes(scenario)) throw new Error('未知迁移场景');
+  if (typeof scenario !== 'string' || !scenario.trim() || ['.', '..'].includes(scenario) || /[/\\]/.test(scenario)) throw new Error('未知迁移场景');
   return ['-m', 'component_method.workflow.workspace_migration', '--workspace', root, `--scenario=${scenario}`];
 }
 
 export function migrationArgs(root, scenario, scanOnly, source) {
   const args = migrationBase(root, scenario);
   const info = inspectWorkspace(root).migrations.find(item => item.scenario === scenario);
+  if (!info) throw new Error('缺少迁移示例：可先直接执行 migration_run');
   const frozen = info.indexed && info.examples.length;
   const pairs = info.pairedExamples.length;
+  if (!source && info.corpus.length) source = 'corpus';
   if (!source && pairs && frozen) throw new Error('同时存在 history 和 examples，请询问用户选择 source');
   source ||= pairs ? 'examples' : 'history';
-  if (!(source === 'history' && frozen || source === 'examples' && pairs)) {
+  if (!(source === 'history' && frozen || source === 'examples' && pairs || source === 'corpus' && info.corpus.length)) {
     throw new Error('缺少迁移示例：请提供 examples/<示例>/before 和 after 或完整 history，不能使用待迁移任务代替');
   }
   args.push(`--source=${source}`);
@@ -182,8 +189,8 @@ export function registerWorkspaceTools(ctx, methodRoot) {
     },
   }));
   ctx.tools.register(defineTool({
-    name: 'migration_extract', description: '根据当前工作区指定场景的 before/after 示例或冻结 history抽取、审核并发布迁移组件。仅校验示例时设置 scan_only。返回后台任务 ID。用 job_output 确认成功发布后才能执行迁移。',
-    parameters: { scenario: { type: 'string', required: true }, source: { type: 'string', enum: ['history', 'examples'] }, scan_only: { type: 'boolean' } }, output,
+    name: 'migration_extract', description: '从已验证迁移案例 corpus（优先）、用户 examples 或冻结 history 抽取、审核并发布迁移组件。scan_only 只扫描。首次迁移无需先抽取。',
+    parameters: { scenario: { type: 'string', required: true }, source: { type: 'string', enum: ['history', 'examples', 'corpus'] }, scan_only: { type: 'boolean' } }, output,
     async execute({ scenario, source, scan_only }, exec) {
       const owner = exec.agent.id;
       const root = sessionWorkspace(ctx.workspaceRegistry, owner);
@@ -198,26 +205,45 @@ export function registerWorkspaceTools(ctx, methodRoot) {
   for (const validate of [false, true]) {
     ctx.tools.register(defineTool({
       name: validate ? 'migration_validate' : 'migration_run',
-      description: validate ? '按场景、任务和 run_id 在隔离环境重新验证指定迁移结果，无需模型。'
-        : '在独立副本迁移指定任务并验证。必须等待上游 migration_extract 成功发布；用 job_output 查看 run_id 和报告。',
-      parameters: { scenario: { type: 'string', required: true }, task: { type: 'string', required: true },
-        ...(validate ? { run_id: { type: 'string', required: true } } : {}) }, output,
-      async execute({ scenario, task, run_id }, exec) {
+      description: validate ? '手动复验或补验。按 task 和 run_id 在隔离环境验证，允许指定目标镜像 image 和测试命令 command；通过后自动收录案例。'
+        : '直接迁移当前仓库或 projects 下的项目。根据用户意图填写 scenario（如 cuda_to_musa）和 instructions。无需现有场景、案例、镜像配置或组件库。仅对已有 migrations 任务填写 task，否则省略 task，单项目也省略 project。仅复用当前工作区组件，自动验证并在通过后后台维护本工作区组件库，无需另调抽取工具。仅当用户要求不验证时设 skip_validation=true。mode 默认 auto，大仓库自动分批；batch 强制分批，direct 单次执行。分批由后端管理，无需提供运行 ID。用 job_output 查看进度。',
+      parameters: { scenario: { type: 'string', required: true }, task: validate ? { type: 'string', required: true } : { type: 'string' },
+        ...(validate ? { run_id: { type: 'string', required: true }, image: { type: 'string' }, command: { type: 'string' } }
+          : { project: { type: 'string' }, instructions: { type: 'string' }, skip_validation: { type: 'boolean' },
+              mode: { type: 'string' } }) }, output,
+      async execute({ scenario, task, project, instructions, skip_validation, mode, run_id, image, command }, exec) {
         const owner = exec.agent.id;
         const root = sessionWorkspace(ctx.workspaceRegistry, owner);
         const args = migrationBase(root, scenario);
-        if (!folders(root, 'migrations', scenario, 'tasks').includes(task)) throw new Error('未知迁移任务');
-        args.push(`--task=${task}`);
         if (validate) {
-          if (!/^[a-f0-9]{32}$/.test(run_id)) throw new Error('无效运行 ID');
+          if (!/^[a-f0-9]{32}$/.test(run_id) || !task) throw new Error('无效任务或运行 ID');
+          localPath(root, 'reports', 'migrations', scenario, task, run_id);
           args.push(`--validate-run=${run_id}`);
+          if (image) args.push(`--image=${image}`);
+          if (command) args.push(`--command=${command}`);
         } else {
+          if (task && !project && folders(root, 'migrations', scenario, 'tasks').includes(task)) {
+            localPath(root, 'migrations', scenario, 'tasks', task, 'source');
+          } else {
+            const target = projectName(root, project || undefined);
+            task ||= target === '.' ? basename(root) : target;
+            args.push(`--project=${target}`);
+          }
+          if (mode && !['auto', 'direct', 'batch'].includes(mode)) throw new Error('无效迁移模式');
+          if (mode) args.push(`--mode=${mode}`);
+          if (skip_validation) args.push('--skip-validation');
+          if (instructions) args.push(`--instructions=${instructions}`);
           const library = publishedLibrary(root, 'migration', scenario);
-          if (!library) throw new Error('请先成功发布同场景迁移组件库');
-          const version = library === localPath(root, 'libraries', 'migration', scenario) ? 'legacy' : basename(library);
-          args.push(`--version=${version}`);
+          if (library) {
+            const version = library === localPath(root, 'libraries', 'migration', scenario) ? 'legacy' : basename(library);
+            args.push(`--version=${version}`);
+          }
         }
-        const modelEnv = await modelEnvironment(ctx, exec.agent, validate);
+        localPath(root, 'results', 'migrations', scenario, task);
+        args.push(`--task=${task}`);
+        // Manual revalidation remains available offline without an extraction model.
+        const modelEnv = validate ? await modelEnvironment(ctx, exec.agent, false).catch(() => ({}))
+          : await modelEnvironment(ctx, exec.agent, false);
         const jobId = ctx.jobs.start({ kind: 'method-stage', owner, label: `${validate ? '验证' : '迁移'} ${scenario}/${task}`,
           toolCall: { callId: exec.callId, rootCallId: exec.rootCallId }, outputLimitBytes: 16384,
           run: handle => runPipeline(root, args, methodRoot(), handle, modelEnv) });

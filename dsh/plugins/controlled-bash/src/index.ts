@@ -175,6 +175,15 @@ export function decodeDockerStream(payload: Buffer): Buffer {
   return offset === payload.byteLength ? Buffer.concat(chunks) : payload;
 }
 
+// Only the host controller may opt in to a different non-root container user.
+export function execUser(containerUser?: string): string {
+  const user = process.env.COMPONENT_DSH_EXEC_USER ?? "10001:10001";
+  if (user !== "10001:10001" && (!/^[1-9]\d*:[1-9]\d*$/.test(user) || user !== containerUser)) {
+    throw new Error("Controller exec user must match the non-root container user");
+  }
+  return user;
+}
+
 async function executeInContainer(
   containerName: string,
   cwd: string,
@@ -209,7 +218,7 @@ async function executeInContainer(
       AttachStdout: true,
       AttachStderr: true,
       Tty: false,
-      User: "10001:10001",
+      User: execUser(container?.Config?.User),
       WorkingDir: cwd,
       Env: toolEnvironment(),
       Cmd: wrapped,

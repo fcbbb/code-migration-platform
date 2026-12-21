@@ -208,6 +208,7 @@ class DshHeadlessBackend:
             "COMPONENT_DSH_MAX_OUTPUT_TOKENS": str(self.max_output_tokens),
             "COMPONENT_DSH_SYSTEM_PROMPT": request.system_prompt,
             "COMPONENT_DSH_CONTAINER_NAME": request.container_name,
+            "COMPONENT_DSH_EXEC_USER": request.container_exec_user or "10001:10001",
             "COMPONENT_DSH_ALLOWED_CWDS": json.dumps([request.container_cwd]),
             "COMPONENT_DSH_DEFAULT_CWD": request.container_cwd,
             "COMPONENT_DSH_COMMAND_TIMEOUT": str(request.command_timeout_seconds),

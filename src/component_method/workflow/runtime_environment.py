@@ -16,7 +16,7 @@ from component_method.task_execution.runtime_support.build_helpers import _ensur
 TOOLCHAIN = '''FROM {base}
 USER root
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    g++ binutils clang cmake make default-jdk-headless maven gradle \
+    g++ binutils clang cmake make meson ninja-build pkg-config default-jdk-headless maven gradle \
     && rm -rf /var/lib/apt/lists/*
 USER 10001:10001
 '''

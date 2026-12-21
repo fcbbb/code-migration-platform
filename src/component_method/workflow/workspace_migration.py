@@ -1,6 +1,11 @@
 """Run migration stages in the workspace captured when the job was queued."""
 import argparse
 import json
+import os
+import subprocess
+import sys
+
+from filelock import FileLock
 from pathlib import Path
 from uuid import uuid4
 
@@ -8,7 +13,7 @@ from component_method.component_build.methodology import pipeline
 from component_method.workspace import WorkspaceContext
 from component_method.workspace.history import prepare_history
 from component_method.workspace.libraries import activate
-from .json_io import write_json
+from .json_io import load_json, write_json
 
 
 def extract(ws: WorkspaceContext, scenario: str, kind: str, scan_only: bool) -> dict:
@@ -31,23 +36,87 @@ def extract(ws: WorkspaceContext, scenario: str, kind: str, scan_only: bool) -> 
     return dict(result, run_id=version)
 
 
+def maintenance(ws, scenario, case_id):
+    from component_method.workspace.corpus import verified
+    case = ws.path('.agent', 'corpus', 'migrations', scenario, case_id)
+    if not verified(case):
+        raise ValueError('没有通过验证的迁移案例')
+    state = ws.path('.agent', 'tasks', case_id, 'maintenance.json')
+    directory = ws.path('.agent', 'migration', scenario)
+    directory.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(ws.path('.agent', 'migration', scenario, 'maintenance.lock'))):
+        if state.exists() and load_json(state)['status'] == 'completed':
+            return load_json(state)
+        write_json(state, {'status': 'running'})
+        try:
+            result = extract(ws, scenario, 'corpus', False)
+            outcome = {'status': 'completed', 'version': result['run_id']}
+        except Exception as exc:
+            write_json(state, {'status': 'failed', 'error': str(exc)})
+            raise
+        write_json(state, outcome)
+        return outcome
+
+
+def enqueue(ws, scenario, case_id):
+    state = ws.path('.agent', 'tasks', case_id, 'maintenance.json')
+    if state.exists() and load_json(state)['status'] in ('queued', 'running', 'completed'):
+        return load_json(state)['status']
+    if not all(os.getenv(key) for key in ('MODEL_NAME', 'OPENAI_API_BASE', 'OPENAI_API_KEY')):
+        write_json(state, {'status': 'pending', 'reason': '缺少抽取模型配置'})
+        return 'pending'
+    write_json(state, {'status': 'queued'})
+    try:
+        with ws.path('.agent', 'tasks', case_id, 'maintenance.log').open('ab') as log:
+            subprocess.Popen([sys.executable, '-m', 'component_method.workflow.workspace_migration',
+                              '--workspace', str(ws.root), f'--scenario={scenario}', f'--maintain={case_id}'],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                             start_new_session=True, close_fds=True)
+    except OSError as exc:
+        write_json(state, {'status': 'failed', 'error': str(exc)})
+        raise
+    return 'queued'
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--workspace', type=Path, required=True)
     parser.add_argument('--scenario', required=True)
-    parser.add_argument('--source', choices=['history', 'examples'], default='history')
+    parser.add_argument('--source', choices=['history', 'examples', 'corpus'], default='history')
     parser.add_argument('--scan-only', action='store_true')
     parser.add_argument('--task')
+    parser.add_argument('--skip-validation', action='store_true')
+    parser.add_argument('--maintain')
+    parser.add_argument('--project')
+    parser.add_argument('--instructions')
+    parser.add_argument('--image')
+    parser.add_argument('--command')
     parser.add_argument('--version')
+    parser.add_argument('--mode', choices=('auto', 'direct', 'batch'), default='auto')
+    parser.add_argument('--resume-run')
     parser.add_argument('--validate-run')
     args = parser.parse_args()
     ws = WorkspaceContext(args.workspace)
-    if args.task:
+    if args.project is not None:
+        args.task = args.task or ws.project(args.project).name
+    if args.validate_run and not args.task:
+        parser.error('--validate-run requires --task')
+    if args.maintain:
+        result = maintenance(ws, args.scenario, args.maintain)
+    elif args.task:
         from component_method.workspace.migration import execute, validate
         if args.validate_run:
-            result = validate(ws, args.scenario, args.task, args.validate_run)
+            result = validate(ws, args.scenario, args.task, args.validate_run,
+                              image=args.image, command=args.command)
         else:
-            result = execute(ws, args.scenario, args.task, args.version)
+            result = execute(ws, args.scenario, args.task, args.version,
+                             project=args.project, instructions=args.instructions, skip_validation=args.skip_validation,
+                             mode=args.mode, resume_run_id=args.resume_run)
+        if result.get('case_id'):
+            try:
+                result['maintenance'] = enqueue(ws, args.scenario, result['case_id'])
+            except Exception as exc:
+                result['knowledge_error'] = str(exc)
     else:
         result = extract(ws, args.scenario, args.source, args.scan_only)
     print(json.dumps(result, ensure_ascii=False))

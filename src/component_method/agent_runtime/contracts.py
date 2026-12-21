@@ -33,6 +33,7 @@ class AgentRunRequest:
     method_registry: Path | None = None
     method_task_id: str | None = None
     method_offline_tasks: Path | None = None
+    container_exec_user: str | None = None
 
 
 @dataclass(frozen=True)
