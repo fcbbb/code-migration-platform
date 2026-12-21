@@ -16,6 +16,7 @@ import sys
 import time
 from typing import Any, Callable, Mapping, Sequence
 
+from component_method.workspace import default_run_root
 from component_method.dsh_jobs import start_job, job_cancel, job_status
 from component_method.dsh_registry import RegistryError, load_registry, resolve_run
 from component_method.workflow.blocks import BLOCK_GROUPS, block_status, resolve_block
@@ -113,7 +114,7 @@ def _python() -> str:
 
 def _job_root() -> Path:
     return Path(
-        os.environ.get("COMPONENT_DSH_JOB_ROOT", PROJECT / "work" / "dsh_jobs")
+        os.environ.get("COMPONENT_DSH_JOB_ROOT", default_run_root() / "dsh_jobs")
     ).expanduser().resolve()
 
 
@@ -798,7 +799,7 @@ def _environment(payload: Mapping[str, Any], registry: dict[str, Any]) -> dict[s
             dict.fromkeys([str(PROJECT / "src"), os.environ.get("PYTHONPATH", "")]).keys()
         ).strip(":"),
         "PYTHONUNBUFFERED": "1",
-        "COMPONENT_METHOD_RUN_ROOT": str(resolved["run_root"]) if resolved else str(PROJECT / "work"),
+        "COMPONENT_METHOD_RUN_ROOT": str(resolved["run_root"]) if resolved else str(default_run_root()),
         "COMPONENT_METHOD_TASK_ROOT": str(resolved["task_root"]) if resolved and resolved["task_root"] else "",
     }
     for name in (

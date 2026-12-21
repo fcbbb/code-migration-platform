@@ -101,9 +101,10 @@ python tools/preflight.py \
 随后可以按原子块运行：
 
 ```bash
-export COMPONENT_METHOD_RUN_ROOT="$PWD/work"
+export COMPONENT_WORKSPACES_ROOT="$(dirname "$PWD")/workspaces"
+export COMPONENT_METHOD_RUN_ROOT="$COMPONENT_WORKSPACES_ROOT/default/.agent"
 python -m component_method.workflow.run_stage \
-  --task-root work/tasks/elastic__curator-1175 \
+  --task-root ../workspaces/default/.agent/tasks/elastic__curator-1175 \
   --stage prepare
 python -m component_method.workflow.run_batch \
   --task elastic__curator-1175 \
@@ -145,12 +146,12 @@ python -m component_method.workflow.run_batch \
 
 ```bash
 python -m component_method.workflow.run_stage \
-  --task-root work/tasks/elastic__curator-1175 --stage build --check
+  --task-root ../workspaces/default/.agent/tasks/elastic__curator-1175 --stage build --check
 ```
 
 `--check` 只读取磁盘产物并返回 `ready` / `blocked`，不会调用模型。
 
-`prepare_workspace.py` 默认把运行输出写到 `repository/work/`。离线证据和冻结结果保持只读。
+`prepare_workspace.py` 默认把运行输出写到系统仓库同级的 `workspaces/default/.agent/`。离线证据和冻结结果保持只读。
 
 审核默认采用“修订后再次审核”的严格模式。若实验明确限制只能调用一次审核模型，
 可在任务配置中设置 `apply_review_revisions_without_rereview=true`，`audit` 块会执行

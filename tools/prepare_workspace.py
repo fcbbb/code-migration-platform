@@ -20,6 +20,7 @@ OFFLINE = RELEASE / "offline_artifacts"
 
 sys.path.insert(0, str(REPOSITORY / "src"))
 from component_method.languages.registry import normalize_languages
+from component_method.workspace import default_run_root, external_directory
 
 
 def read_json(path: Path):
@@ -149,8 +150,8 @@ def main() -> int:
     parser.add_argument(
         "--workspace",
         type=Path,
-        default=REPOSITORY / "work",
-        help="可写运行目录，默认 repository/work。",
+        default=default_run_root(),
+        help="可写运行目录，默认 ../workspaces/default/.agent。",
     )
     parser.add_argument(
         "--api-base",
@@ -167,7 +168,7 @@ def main() -> int:
     if not args.api_base:
         raise RuntimeError("请设置 OPENAI_API_BASE 或传入 --api-base")
 
-    workspace = args.workspace.resolve()
+    workspace = external_directory(args.workspace)
     method = read_json(REPOSITORY / "config" / "method.json")
     selected = task_ids(args.task)
     rows = []

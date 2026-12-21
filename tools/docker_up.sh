@@ -5,6 +5,9 @@ REPO="$(cd "$(dirname "$0")/.." && pwd -P)"
 COMPOSE=(docker compose -f "$REPO/docker/docker-compose.yml")
 
 export CM_REPO_PATH="$REPO"
+export COMPONENT_WORKSPACES_ROOT="${COMPONENT_WORKSPACES_ROOT:-$(dirname "$REPO")/workspaces}"
+export DSH_HOME="${DSH_HOME:-$(dirname "$REPO")/.dsh-home}"
+mkdir -p "$COMPONENT_WORKSPACES_ROOT" "$DSH_HOME"
 export CM_RELEASE_ROOT="${CM_RELEASE_ROOT:-$(dirname "$REPO")}"
 export CM_UID="${CM_UID:-$(id -u)}"
 export CM_GID="${CM_GID:-$(id -g)}"

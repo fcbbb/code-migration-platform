@@ -10,14 +10,13 @@ import sys
 from typing import Any, Iterable
 
 from component_method.runtime_paths import release_root
+from component_method.workspace import default_run_root
 from component_method.languages import normalize_language_config
 from component_method.languages.registry import normalize_languages
 
 
 PROJECT = release_root()
-ROOT = Path(
-    os.environ.get("COMPONENT_METHOD_RUN_ROOT", PROJECT / "repository" / "work")
-).resolve()
+ROOT = default_run_root()
 EMBEDDING_INPUT_MANIFEST = (
     ROOT / "offline_embedding_50tasks_20261024" / "input_manifest.json"
 )

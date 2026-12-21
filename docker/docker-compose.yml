@@ -29,9 +29,11 @@ services:
         target: ${CM_RELEASE_ROOT:?set CM_RELEASE_ROOT}
         read_only: true
       - type: bind
-        source: ${CM_REPO_PATH}/results
-        target: ${CM_REPO_PATH}/results
-        read_only: true
+        source: ${COMPONENT_WORKSPACES_ROOT:?set COMPONENT_WORKSPACES_ROOT}
+        target: ${COMPONENT_WORKSPACES_ROOT}
+      - type: bind
+        source: ${DSH_HOME:?set DSH_HOME}
+        target: ${DSH_HOME}
       - type: bind
         source: ${CM_REPO_PATH}/config
         target: ${CM_REPO_PATH}/config
@@ -41,7 +43,9 @@ services:
         target: /var/run/docker.sock
     environment:
       COMPONENT_DSH_METHOD_ROOT: ${CM_REPO_PATH}
-      COMPONENT_METHOD_RUN_ROOT: ${CM_REPO_PATH}/work
+      COMPONENT_WORKSPACES_ROOT: ${COMPONENT_WORKSPACES_ROOT}
+      DSH_HOME: ${DSH_HOME}
+      CM_WEB_VENV: /home/cm/web-venv
       COMPONENT_METHOD_RELEASE_ROOT: ${CM_RELEASE_ROOT}
       COMPONENT_DSH_NODE_BIN: /opt/node24/bin/node
       COMPONENT_DSH_PYTHON_BIN: /usr/local/bin/python

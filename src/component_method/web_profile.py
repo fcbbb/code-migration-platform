@@ -144,7 +144,7 @@ def prepare_web_profile(
     dsh_root = (dsh_root or repository_root() / "dsh").resolve()
     if dsh_home is None:
         configured = os.environ.get("DSH_HOME")
-        dsh_home = Path(configured).expanduser() if configured else repository_root() / "work" / "_dsh_home"
+        dsh_home = Path(configured).expanduser() if configured else repository_root().parent / ".dsh-home"
     dsh_home = Path(dsh_home).expanduser().resolve()
 
     _validate_console(dsh_root)

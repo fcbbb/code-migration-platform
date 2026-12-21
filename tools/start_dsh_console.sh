@@ -4,7 +4,7 @@
 #   ./tools/start_dsh_console.sh
 #   ./tools/start_dsh_console.sh --check  # sync dependencies and check runtime only
 #   ./tools/start_dsh_console.sh --port 8080 --open
-#   ./tools/start_dsh_console.sh --run-root /path/to/work
+#   ./tools/start_dsh_console.sh --workspaces-root /path/to/workspaces
 #
 # It prepares a disposable DSH_HOME profile from the official `web` template,
 # links this repository's DSH plugins, and boots `dsh web` with the
@@ -18,8 +18,8 @@ PORT="${DSH_WEB_PORT:-3080}"
 HOST="${DSH_WEB_HOST:-127.0.0.1}"
 OPEN=0
 CHECK=0
-DSH_HOME="${DSH_HOME:-$REPO/work/dsh_web_home}"
-RUN_ROOT="${COMPONENT_METHOD_RUN_ROOT:-$REPO/work}"
+WORKSPACES=""
+RUN_ROOT=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -28,6 +28,7 @@ while [ $# -gt 0 ]; do
     --open) OPEN=1; shift ;;
     --check) CHECK=1; shift ;;
     --dsh-home) DSH_HOME="$2"; shift 2 ;;
+    --workspaces-root) WORKSPACES="$2"; shift 2 ;;
     --run-root) RUN_ROOT="$2"; shift 2 ;;
     -h|--help)
       sed -n '2,9p' "$0"
@@ -47,11 +48,14 @@ if [ -f "$REPO/.env" ]; then
   set +a
 fi
 
+export COMPONENT_WORKSPACES_ROOT="${WORKSPACES:-${COMPONENT_WORKSPACES_ROOT:-$(dirname "$REPO")/workspaces}}"
+DSH_HOME="${DSH_HOME:-$(dirname "$REPO")/.dsh-home}"
+RUN_ROOT="${RUN_ROOT:-${COMPONENT_METHOD_RUN_ROOT:-$COMPONENT_WORKSPACES_ROOT/default/.agent}}"
 if ! command -v uv >/dev/null 2>&1; then
   echo "ERROR: install uv first (macOS: brew install uv)" >&2
   exit 2
 fi
-export UV_PROJECT_ENVIRONMENT="$REPO/.venv"
+export UV_PROJECT_ENVIRONMENT="${CM_WEB_VENV:-$REPO/.venv}"
 unset VIRTUAL_ENV PYTHONHOME
 uv sync --locked --inexact --python 3.12 --extra multilanguage
 export VIRTUAL_ENV="$UV_PROJECT_ENVIRONMENT"
@@ -106,7 +110,27 @@ fi
 export OPENAI_BASE_URL="${OPENAI_BASE_URL:-${OPENAI_API_BASE:-http://127.0.0.1:1/v1}}"
 export COMPONENT_DSH_MODEL="${COMPONENT_DSH_MODEL:-${MODEL_NAME:-dummy}}"
 
+# Canonicalize before changing cwd. Never start the interactive Agent in the software tree.
+layout="$("$COMPONENT_DSH_PYTHON_BIN" - "$DSH_HOME" "$RUN_ROOT" <<'PYTHON'
+import sys
+from pathlib import Path
+from component_method.workspace import external_directory, workspace_home
+home = workspace_home()
+profile, run = map(lambda p: external_directory(Path(p)), sys.argv[1:])
+if profile.is_relative_to(home) or home.is_relative_to(profile):
+    sys.exit('DSH_HOME must be separate from the workspace collection')
+for path in (home, profile, run):
+    print(path)
+PYTHON
+)"
+{
+  read -r COMPONENT_WORKSPACES_ROOT
+  read -r DSH_HOME
+  read -r RUN_ROOT
+} <<< "$layout"
 export DSH_HOME
+mkdir -p "$COMPONENT_WORKSPACES_ROOT/default" "$DSH_HOME"
+printf 'Workspaces: %s\n' "$COMPONENT_WORKSPACES_ROOT"
 export DSH_TELEMETRY_MODE=DISABLED
 export COMPONENT_METHOD_RUN_ROOT="$RUN_ROOT"
 export COMPONENT_DSH_METHOD_ROOT="$REPO"
@@ -137,4 +161,5 @@ if [ "$OPEN" = "0" ]; then
   args+=(--no-open)
 fi
 
+cd "$COMPONENT_WORKSPACES_ROOT/default"
 exec "${args[@]}"
