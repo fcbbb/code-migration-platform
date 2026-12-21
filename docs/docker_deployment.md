@@ -76,6 +76,8 @@ PASS docker smoke
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `CM_REPO_PATH` | 仓库绝对路径 | wrapper 自动导出 |
+| `COMPONENT_WORKSPACES_ROOT` | 仓库同级 `workspaces/` | 按宿主机相同绝对路径可写挂载 |
+| `DSH_HOME` | 仓库同级 `.dsh-home/` | DSH 配置和凭证，独立于项目 |
 | `CM_RELEASE_ROOT` | 仓库父目录 | 完整流水线需包含 `repository/`、`offline_artifacts/` |
 | `CM_PORT` | `3080` | 宿主端口 |
 | `DSH_WEB_PORT` | `3080` | 容器内端口 |

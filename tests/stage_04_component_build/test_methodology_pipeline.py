@@ -142,6 +142,7 @@ def _example(
         index = {
             "schema": "migration-history-corpus-v1",
             "library_id": "windows-to-posix-transformations",
+            "policy": {"library_source_repos": ["libuv"], "held_out_repos": []},
             "examples": [],
         }
     if scenario:
@@ -549,50 +550,18 @@ def test_corpus_policy_is_declared_per_scenario(tmp_path: Path):
         load_corpus(held_out)
 
 
-def test_history_spec_normalizes_scenario_policy(tmp_path: Path):
-    from migration_scenario_validation.tools import build_history_corpus as builder
-
-    spec_path = tmp_path / "spec.yaml"
-    spec_path.write_text(
-        "\n".join(
-            [
-                "schema: migration-history-spec-v1",
-                "scenario: cuda_to_musa",
-                "library_source_repos: [MultiKernelBench]",
-                "held_out_repos: [triton]",
-                "examples:",
-                "  - task_id: e1",
-                "    capability: gpu-compute",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    spec = builder._load_spec(spec_path)
-    assert spec["scenario"] == "cuda_to_musa"
-    assert spec["library_id"] == "cuda-to-musa-transformations"
-    assert spec["language"] == "python"
-    assert spec["backend_id"] == "python@1"
-    assert spec["library_source_repos"] == ["MultiKernelBench"]
-    assert spec["held_out_repos"] == ["triton"]
-
-    conflicting = tmp_path / "conflicting.yaml"
-    conflicting.write_text(
-        "\n".join(
-            [
-                "schema: migration-history-spec-v1",
-                "scenario: ipp_to_vsipl",
-                "library_source_repos: [ipp]",
-                "held_out_repos: [ipp]",
-                "examples:",
-                "  - task_id: e1",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(RuntimeError, match="both source and held out"):
-        builder._load_spec(conflicting)
+def test_history_rejects_missing_or_conflicting_policy(tmp_path: Path):
+    _example(tmp_path)
+    index = tmp_path / "index.json"
+    data = json.loads(index.read_text())
+    del data["policy"]
+    index.write_text(json.dumps(data))
+    with pytest.raises(CorpusError, match="no library_source_repos"):
+        load_corpus(tmp_path)
+    data["policy"] = {"library_source_repos": ["demo"], "held_out_repos": ["Demo"]}
+    index.write_text(json.dumps(data))
+    with pytest.raises(CorpusError, match="contradictory"):
+        load_corpus(tmp_path)
 
 
 def test_other_scenario_shares_full_chain(tmp_path: Path):

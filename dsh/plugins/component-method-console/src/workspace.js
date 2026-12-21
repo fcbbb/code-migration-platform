@@ -1,12 +1,20 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, lstatSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, lstatSync, realpathSync } from 'node:fs';
+import { basename, join, resolve, sep } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 
 export function sessionWorkspace(registry, sessionId) {
   const workspace = registry.list().find(item => item.sessionIds.includes(sessionId));
   if (!workspace) throw new Error('请先在 DSH 工作区中打开会话');
-  return workspace.path;
+  const canonical = path => existsSync(path) ? realpathSync(path) : resolve(path);
+  const root = canonical(workspace.path);
+  const system = canonical(process.env.COMPONENT_DSH_METHOD_ROOT || new URL('../../../../', import.meta.url).pathname);
+  const home = canonical(process.env.COMPONENT_WORKSPACES_ROOT || join(system, '..', 'workspaces'));
+  const contains = (parent, path) => parent === path || path.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+  if (contains(root, system) || contains(system, root) || contains(root, home)) {
+    throw new Error('请打开独立的项目工作区，不要打开系统仓库或工作区集合');
+  }
+  return root;
 }
 
 export function localPath(root, ...parts) {

@@ -1,22 +1,32 @@
 # Common Component Extraction Method
 
-本仓库包含共性组件抽取流水线的实现和实验证据，并在 20 个 SWE-rebench 任务上完成验证。
+本仓库提供 Web、Agent、源码扫描、组件抽取、检索与验证能力。源码、任务、组件库和运行结果由工作区持有，不随软件升级覆盖。
 
-流水线先冻结生产 Python 源码，在不引入任务信息的条件下建立语义与结构关系、生成协议感知候选、组织核心代码与上下文分组、抽取并审核组件、发布只读组件库；组件库冻结后，才针对后续任务执行组件检索和交付。
+## 部署与备份
 
-## 最终结果
+```text
+bundle/
+  web/                     本仓库，目录名可自选
+  workspaces/              默认在仓库同级，可用 --workspaces-root 指定
+    default/               初次启动的空工作区
+    my-project/            在 DSH 中打开这一层，不要打开整个集合
+  .dsh-home/               本机平台状态，可能含凭证，不属于项目备份
+```
 
-| 实验条件 | 通过数 | 总任务数 | 通过率 |
-| --- | ---: | ---: | ---: |
-| 直接基线 | 6 | 20 | 30% |
-| 共性组件方法 | 10 | 20 | 50% |
+在 `web/` 运行 `./tools/start_dsh_console.sh`。已有工作区可以直接打开，不必登记到仓库。可用 `COMPONENT_WORKSPACES_ROOT` 指向其他集合。升级时只替换 `web/`；迁移时先停止写入，复制整个项目目录（包括 `.agent/`），在新机器重新打开它。模型设置和会话由 DSH 单独管理。旧版 `work/dsh_web_home` 不会自动导入。
 
-20 个源码快照均形成了非空组件库，共发布 486 个组件，最终选择 63 个组件。完整实验说明见 `docs/final_report_20_tasks.md`，逐任务结果见 `results/per_task.csv`。
+一起分发时，从父目录选择软件和需要的项目，不要直接压缩整个父目录。以下示例仅适用于已清理的系统目录；检查项目内容和日志中是否含私密信息。重新部署后重建依赖，不依赖旧机器的绝对路径。
+
+```bash
+tar --exclude=.git --exclude=.venv --exclude=node_modules --exclude=.env --exclude=__pycache__ \
+    -czf bundle.tar.gz web workspaces/my-project
+```
+
 Agent runtime 的 DeepSeek Harness 迁移设计见 `docs/dsh_migration_plan.md`。
 
 新增的多语言流水线支持 Python、C++ 和 Java 的独立候选图、多文件制品、隔离运行验证、发布与检索交付。
 配置和运行说明见 [多语言实现状态](docs/multilanguage_implementation_status.md)，配置模板见
-[multilanguage_pipeline.json](config/reference/multilanguage_pipeline.json)。上述 20 任务结果仍对应原有 Python 实验。
+[multilanguage_pipeline.json](config/reference/multilanguage_pipeline.json)。
 
 ## 仓库内容
 
@@ -27,11 +37,11 @@ Agent runtime 的 DeepSeek Harness 迁移设计见 `docs/dsh_migration_plan.md`�
 - `src/component_method/library_publish/`：发布只读组件库和 Agent 交付包。
 - `src/component_method/retrieval/`：针对后续任务检索和物化组件。
 - `src/component_method/task_execution/`：运行直接基线、组件方案及正式评测。
-- `src/component_method/reporting/`：汇总最终 20 个任务结果。
+- `src/component_method/reporting/`：汇总任务结果。
 - `src/component_method/workflow/`：按上述顺序编排完整实验，不承载阶段实现。
-- `config/`：公开配置模板、提示词、结构定义和最终 20 任务映射。
+- `config/`：公开配置模板、提示词、结构定义。
 - `tests/`：组件抽取、验证和检索行为的重点测试。
-- `results/`：精简汇总结果、逐任务结果与文件清单。
+- `src/component_method/workspace/`：工作区路径、历史语料和组件库发布。
 - `tools/`：独立工作区准备、环境预检、清单刷新和完整性校验工具。
 
 ## 环境安装
@@ -83,7 +93,7 @@ cp .env.example .env
 
 不要提交 `.env`，也不要把真实密钥写入其他仓库文件。
 
-冻结输入和完整任务证据位于本仓库同级的 `offline_artifacts/` 目录。
+以下独立实验流程需另备 `offline_artifacts/tasks/<任务>/task.json` 等离线资料，可在 `offline_artifacts/release_tasks.json` 中指定顺序。Web 工作区模式无需这些资料。
 
 ## 独立运行
 
@@ -91,10 +101,10 @@ cp .env.example .env
 
 ```bash
 python tools/prepare_workspace.py \
-  --task elastic__curator-1175 \
+  --task demo-task \
   --materialize-sources
 python tools/preflight.py \
-  --task elastic__curator-1175 \
+  --task demo-task \
   --require-model-env
 ```
 
@@ -104,10 +114,10 @@ python tools/preflight.py \
 export COMPONENT_WORKSPACES_ROOT="$(dirname "$PWD")/workspaces"
 export COMPONENT_METHOD_RUN_ROOT="$COMPONENT_WORKSPACES_ROOT/default/.agent"
 python -m component_method.workflow.run_stage \
-  --task-root ../workspaces/default/.agent/tasks/elastic__curator-1175 \
+  --task-root ../workspaces/default/.agent/tasks/demo-task \
   --stage prepare
 python -m component_method.workflow.run_batch \
-  --task elastic__curator-1175 \
+  --task demo-task \
   --blocks prepare,build,audit,publish,deliver \
   --task-workers 1 \
   --extraction-workers 1 \
@@ -132,21 +142,21 @@ python -m component_method.workflow.run_batch \
 
 ```bash
 python -m component_method.workflow.run_batch \
-  --task elastic__curator-1175 --blocks prepare,build --no-report
+  --task demo-task --blocks prepare,build --no-report
 ```
 
 只检索并实现任务（组件库已存在时）：
 
 ```bash
 python -m component_method.workflow.run_batch \
-  --task elastic__curator-1175 --blocks deliver --no-report
+  --task demo-task --blocks deliver --no-report
 ```
 
 块的前置条件由 [blocks.py](src/component_method/workflow/blocks.py) 统一判断。运行前可检查：
 
 ```bash
 python -m component_method.workflow.run_stage \
-  --task-root ../workspaces/default/.agent/tasks/elastic__curator-1175 --stage build --check
+  --task-root ../workspaces/default/.agent/tasks/demo-task --stage build --check
 ```
 
 `--check` 只读取磁盘产物并返回 `ready` / `blocked`，不会调用模型。
@@ -213,13 +223,19 @@ C/C++ 使用 C++ 后端，保留根目录 `compile_commands.json` 中支持的�
 
 ### 从历史示例抽取迁移组件
 
-离线体验：把 `migration_scenario_validation/v3/ipp_vsipl/history/` 中的 `index.json` 和 `examples/` 复制到工作区 `migrations/ipp_vsipl/history/`。在同一会话依次输入：
+在 `migrations/demo/examples/<示例名>/before/` 和 `after/` 放置改动前后的文本源码，或在 `migrations/demo/history/` 提供带 `policy.library_source_repos` 的冻结语料。只有 `spec.yaml` 不等于已有冻结语料。待迁移任务放在 `tasks/`，不会参与抽取。
 
-1. “用 component_workspace_inspect 列出工作区项目和迁移示例。”
-2. “用 migration_extract 校验 ipp_vsipl 示例，设置 scan_only=true。” 校验不调用模型。
-3. “根据 ipp_vsipl 的历史示例抽取并发布迁移组件。” 需要配置模型、API 地址、密钥和抽取运行环境。通过 DSH 后台任务查看结果。
+在 DSH 中先用 `component_workspace_inspect` 检查项目，再用 `migration_extract` 指定场景 `demo`、`scan_only=true` 离线检查。若两种来源都存在，明确选择 `source=examples` 或 `source=history`。完整抽取需要会话模型和运行环境。发布版本指针相对于当前组件库解析。
 
-目前只支持已有 `migration-history-corpus-v1` 格式，散装代码对不能直接用于抽取。会话由 DSH 管理；`--run-root` 仅用于兼容未指定会话的旧 API，不会覆盖当前会话的目录。
+### 迁移任务和复验
+
+在 `migrations/demo/tasks/one/source/` 放置可交给 Agent 的源码，在同级 `task.json` 配置：
+
+```json
+{"instructions":"将旧接口替换为新接口", "image":"my-toolchain:local", "validate":"python -m unittest"}
+```
+
+仅打开可信工作区。镜像须在本机存在，支持 `sleep`、Bash 和验证工具。`migration_run` 使用同场景库和源码副本，`migration_validate` 通过 `run_id` 在新的副本上复验，不调用模型。结果位于 `reports/migrations/<场景>/<任务>/<run_id>/`，复验需同一镜像 ID。此验证只执行指定命令，不等价于旧实验的隐藏评测。旧 `task.yaml` 不会被自动执行；需要明确准备源码和上述配置，不要把答案、隐藏测试或密钥放入 `source/`。
 
 项目附带一个 DSH Web 插件 `dsh/plugins/component-method-console`。它不 fork
 DSH 前端，而是在 `dsh web` 的左侧栏增加一个 **“共性组件”** 全局入口：
@@ -245,7 +261,6 @@ DSH 前端，而是在 `dsh web` 的左侧栏增加一个 **“共性组件”**
 **单应用容器 + 宿主机 Docker socket + 仓库同路径 bind mount**：
 
 ```bash
-cd /home/luoyexx/project/harness/common-component-extraction-method
 ./tools/docker_up.sh -d
 docker logs component-method-console 2>&1 | grep 'dsh web:'
 ```
@@ -258,22 +273,9 @@ docker logs component-method-console 2>&1 | grep 'dsh web:'
 
 完整说明见 [Docker 运行](docs/docker_deployment.md)。
 
-## 完整性校验
+## 系统测试
 
 ```bash
-python tools/verify_release.py
-pytest
+python -m pytest
+COMPONENT_DSH_PYTHON_BIN="$PWD/.venv/bin/python" node --test dsh/plugins/component-method-console/test/*.test.mjs
 ```
-
-校验器会检查以下内容：
-
-- 最终任务集合严格为 20 个任务；
-- 发布组件总数为 486，最终选择总数为 63；
-- 直接基线和组件方法通过数分别为 6 和 10；
-- 两个正式重跑任务使用正确的 `task_02` 结果；
-- 文件清单和 SHA-256 哈希完整一致；
-- 不包含原始模型轨迹、检查点、运行日志、符号链接、工作区绝对路径或凭证。
-
-## 制品完整性
-
-`config/` 中的流水线提示词和 `offline_artifacts/` 中的组件说明属于实验输入或冻结制品，其内容由文件清单和 SHA-256 哈希约束。

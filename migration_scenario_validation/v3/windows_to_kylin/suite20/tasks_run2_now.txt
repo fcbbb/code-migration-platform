@@ -1,2 +1,0 @@
-v2_curl_file
-synthetic_multi_call_site

@@ -26,16 +26,11 @@ from .corpus import corpus_digest, load_corpus
 LIBRARY_SCHEMA = "methodology-1"
 LOCK_SCHEMA = "methodology-library-lock-v1"
 GENERATED_BY = "component_method.component_build.methodology.publish"
-DEFAULT_HELD_OUT = {"poco", "nginx", "curl", "opencv"}
 
 
 def _held_out(corpus: Any) -> set[str]:
-    """Held-out repositories of this corpus, falling back to the V3 default."""
-    policy = (getattr(corpus, "index", None) or {}).get("policy") or {}
-    values = (
-        policy["held_out_repos"] if "held_out_repos" in policy else DEFAULT_HELD_OUT
-    )
-    return {str(item).lower() for item in values}
+    policy = corpus.index.get("policy") or {}
+    return {str(item).lower() for item in policy.get("held_out_repos", [])}
 
 
 def _write_json(path: Path, value: Any) -> None:

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,22 +51,23 @@ test('session scoped lists, details and discovery do not fall back to the global
   assert.equal((await get('b')).statusCode, 500);
 });
 
-test('a queued DSH scan keeps its original session and validates the frozen IPP corpus offline', async t => {
+test('a queued DSH scan keeps its original session and validates synthetic example pairs offline', async t => {
   const { a, call, job } = setup(t);
-  const source = join(repo, 'migration_scenario_validation/v3/ipp_vsipl/history');
-  const dest = join(a, 'migrations/ipp_vsipl/history');
-  mkdirSync(dest, { recursive: true });
-  for (const file of ['index.json', 'examples']) cpSync(join(source, file), join(dest, file), { recursive: true });
+  for (const role of ['before', 'after']) {
+    const dest = join(a, 'migrations/demo/examples/first', role);
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, 'main.py'), `def value(): return '${role}'\n`);
+  }
   process.env.COMPONENT_DSH_METHOD_ROOT = resolve(repo);
   process.env.PYTHONPATH = join(repo, 'src');
-  await call('a', 'migration_extract', { scenario: 'ipp_vsipl', scan_only: true });
+  await call('a', 'migration_extract', { scenario: 'demo', scan_only: true });
   await call('b', 'component_workspace_inspect');
   assert.equal(job().owner, 'a');
   let output = '';
   const result = await job().run({ append: text => { output += text; } }).done;
   assert.equal(result.status, 'completed', output);
-  const scan = JSON.parse(readFileSync(join(a, '.agent/migration/ipp_vsipl/runs/scan.json'), 'utf8'));
-  assert.equal(scan.example_count, 3);
+  const scan = JSON.parse(readFileSync(join(a, '.agent/migration/demo/runs/scan.json'), 'utf8'));
+  assert.equal(scan.example_count, 1);
 });
 
 

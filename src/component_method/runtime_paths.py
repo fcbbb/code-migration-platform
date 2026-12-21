@@ -11,22 +11,18 @@ REPOSITORY_ROOT = PACKAGE_ROOT.parents[1]
 
 
 def release_root() -> Path:
+    """Locate the optional offline package; consumers validate inputs on use."""
     configured = os.environ.get("COMPONENT_METHOD_RELEASE_ROOT")
-    if configured:
-        root = Path(configured).expanduser().resolve()
-    else:
-        root = REPOSITORY_ROOT.parent
-    if not (root / "repository").is_dir() or not (root / "offline_artifacts").is_dir():
-        raise RuntimeError(
-            "cannot locate the release root; set COMPONENT_METHOD_RELEASE_ROOT to "
-            "the directory containing repository/ and offline_artifacts/"
-        )
-    return root
+    return Path(configured).expanduser().resolve() if configured else REPOSITORY_ROOT.parent
 
 
 def resolve_release_path(value: str | Path) -> Path:
     path = Path(value).expanduser()
-    return path.resolve() if path.is_absolute() else (release_root() / path).resolve()
+    if path.is_absolute():
+        return path.resolve()
+    if path.parts[:1] == ("repository",):
+        return REPOSITORY_ROOT.joinpath(*path.parts[1:]).resolve()
+    return (release_root() / path).resolve()
 
 
 def offline_task_root(task_id: str) -> Path:

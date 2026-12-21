@@ -163,5 +163,4 @@ python3 tools/verify_dsh_console.py
   `package.json` 里 `dsh.client.inject` 列出的 client UI 包。
 - 包只用于 Web，不在 headless 的 `PLUGIN_PACKAGES` 表中，因为它没有
   `dist/index.js`。
-- 新增文件会改变冻结的 `results/manifest.json` 成员关系；只在发布时运行
-  `tools/refresh_manifests.py`。
+- 业务文件存放在会话对应的工作区，平台配置与项目分开备份。

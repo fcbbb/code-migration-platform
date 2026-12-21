@@ -95,7 +95,7 @@ export COMPONENT_DSH_MODEL="$MODEL_NAME"
 
 1. 找到 Node 24.9.0；
 2. 读取 `.env`；
-3. 准备 `DSH_HOME` profile（`work/dsh_web_home`）；
+3. 准备 `DSH_HOME` profile（`../.dsh-home`）；
 4. 软链 `dsh/plugins/*`；
 5. 启动 `dsh web`。
 
@@ -138,8 +138,8 @@ export COMPONENT_DSH_MODEL="${MODEL_NAME:-dummy}"
 
 # 路径
 export PYTHONPATH="$PWD/src"
-export DSH_HOME="$PWD/work/dsh_web_home"
-export COMPONENT_METHOD_RUN_ROOT="$PWD/work"
+export DSH_HOME="$PWD/../.dsh-home"
+export COMPONENT_METHOD_RUN_ROOT="$PWD/../workspaces/default/.agent"
 export COMPONENT_DSH_METHOD_ROOT="$PWD"
 export COMPONENT_DSH_NODE_BIN="$NODE24/node"
 export COMPONENT_DSH_PYTHON_BIN="$PWD/.venv/bin/python"
@@ -211,7 +211,7 @@ python tools/prepare_workspace.py \
   --materialize-sources
 ```
 
-这会生成 `work/tasks/elastic__curator-1175/`。然后用命令行运行到 `publish`：
+这会生成 `../workspaces/default/.agent/tasks/elastic__curator-1175/`。然后用命令行运行到 `publish`：
 
 ```bash
 python -m component_method.workflow.run_batch \
@@ -275,7 +275,7 @@ export PATH="$HOME/.nvm/versions/node/v24.9.0/bin:$PATH"
 ```bash
 .venv/bin/python -m component_method.web_profile \
   --profile component-method-web \
-  --dsh-home work/dsh_web_home
+  --dsh-home ../.dsh-home
 ```
 
 ### `dsh is not installed`
@@ -339,7 +339,7 @@ echo "$COMPONENT_DSH_MODEL"
 ### 想清空 UI 的 profile 状态
 
 ```bash
-rm -rf work/dsh_web_home
+ # 需要全新配置时指定其他 DSH_HOME，保留旧目录和凭证
 ```
 
 下次启动会重新初始化。
@@ -354,6 +354,6 @@ dsh/profiles/component-method-web/      # Web profile
 src/component_method/web_profile.py     # profile 准备
 tools/start_dsh_console.sh              # 一键启动
 tools/verify_dsh_console.py             # 无模型验收
-work/dsh_web_home/                      # UI 自己的 DSH_HOME（可删除）
-work/tasks/                             # 共性组件页面读取的任务目录
+../.dsh-home/                      # UI 自己的 DSH_HOME（含平台配置）
+../workspaces/default/.agent/tasks/                             # 共性组件页面读取的任务目录
 ```

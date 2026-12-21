@@ -55,7 +55,8 @@ function sendJson(res, status, payload) {
 function runRoot() {
   const root = workspaceScope.getStore();
   if (root) return localPath(root, ".agent");
-  return resolve(process.env.COMPONENT_METHOD_RUN_ROOT || "");
+  if (!process.env.COMPONENT_METHOD_RUN_ROOT) throw new Error("请先打开工作区");
+  return resolve(process.env.COMPONENT_METHOD_RUN_ROOT);
 }
 
 function methodRoot() {
@@ -126,8 +127,8 @@ function safeTaskId(raw) {
 }
 
 function taskDirectory(taskId) {
-  const root = join(runRoot(), "tasks");
-  const directory = resolve(root, taskId);
+  const root = localPath(runRoot(), "tasks");
+  const directory = localPath(root, taskId);
   if (directory !== resolve(root) && !directory.startsWith(resolve(root) + sep)) {
     throw new Error("task path escapes the run root");
   }
@@ -160,7 +161,7 @@ function taskRow(taskId) {
 }
 
 function listTasks() {
-  const root = join(runRoot(), "tasks");
+  const root = localPath(runRoot(), "tasks");
   return listDirectories(root)
     .filter((taskId) => TASK_ID.test(taskId))
     .map((taskId) => taskRow(taskId));

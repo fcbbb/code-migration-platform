@@ -98,8 +98,6 @@ OPS_ARGUMENTS: dict[str, dict[str, bool]] = {
         "--config": True,
         "--require-model-env": False,
     },
-    "verify_release": {"--skip-hashes": False},
-    "refresh_manifests": {},
     "compare_backend": {"--revision": True},
 }
 
@@ -390,8 +388,6 @@ def _ops_command(payload: Mapping[str, Any], registry: dict[str, Any]) -> list[s
     allowed = {
         "prepare_workspace": "tools.prepare_workspace",
         "preflight": "tools.preflight",
-        "verify_release": "tools.verify_release",
-        "refresh_manifests": "tools.refresh_manifests",
         "compare_backend": "tools.compare_python_backend",
     }
     if module not in allowed:

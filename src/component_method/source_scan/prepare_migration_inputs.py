@@ -154,7 +154,7 @@ def verify_workspace_unchanged(
     migration = config.get("migration") or {}
     scenario = str(migration.get("scenario") or config.get("scenario") or "")
     language = str(
-        config.get("language") or ("python" if scenario == "cuda_to_musa" else "cpp")
+        config.get("language") or migration.get("language") or "cpp"
     )
     backend = _backend(language)
     workspace = _workspace_from_config(config)
@@ -289,7 +289,7 @@ def build_inputs(config: dict[str, Any], *, task_root: Path | None = None) -> di
     task_root = (task_root or ROOT).resolve()
     migration = config.get("migration") or {}
     scenario = str(migration.get("scenario") or config.get("scenario") or "")
-    language = str(config.get("language") or ("python" if scenario == "cuda_to_musa" else "cpp"))
+    language = str(config.get("language") or migration.get("language") or "cpp")
     backend = _backend(language)
     backend_id = str(config.get("backend_id") or backend.backend_id)
     if not backend_id.startswith(f"{language}@"):

@@ -47,10 +47,13 @@ def relative_to_release(path: Path) -> str:
 
 
 def task_ids(requested: list[str] | None) -> list[str]:
-    configured = [
-        row["instance_id"]
-        for row in read_json(REPOSITORY / "config" / "release_tasks.json")["tasks"]
-    ]
+    manifest = OFFLINE / "release_tasks.json"
+    if manifest.is_file():
+        configured = [row["instance_id"] for row in read_json(manifest)["tasks"]]
+    else:
+        configured = sorted(path.parent.name for path in (OFFLINE / "tasks").glob("*/task.json"))
+    if not configured or any(not name or name in (".", "..") or Path(name).name != name for name in configured):
+        raise RuntimeError(f"缺少有效的离线任务：{OFFLINE}")
     if not requested:
         return configured
     unknown = sorted(set(requested) - set(configured))

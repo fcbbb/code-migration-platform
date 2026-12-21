@@ -28,7 +28,7 @@ class WorkspaceContext:
 
     def __post_init__(self):
         root = external_directory(self.root)
-        if not root.is_dir() or root == workspace_home():
+        if not root.is_dir() or workspace_home().is_relative_to(root):
             raise ValueError('请选择具体工作区目录，而不是工作区集合')
         object.__setattr__(self, 'root', root)
 

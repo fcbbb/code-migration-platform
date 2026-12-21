@@ -355,7 +355,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    project = Path(__file__).resolve().parents[4]
+    history = os.environ.get("METHODOLOGY_HISTORY_ROOT") or None
     parser = argparse.ArgumentParser(
         description=(
             "Extract, curate, review and publish transformation components from "
@@ -364,10 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--history",
-        default=os.environ.get(
-            "METHODOLOGY_HISTORY_ROOT",
-            str(project / "migration_scenario_validation/v3/windows_to_kylin/history"),
-        ),
+        default=history, required=history is None,
         help="history corpus root (contains index.json and examples/)",
     )
     parser.add_argument(

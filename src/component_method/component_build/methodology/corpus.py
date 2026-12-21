@@ -1,9 +1,4 @@
-"""Read and verify the frozen migration history corpus.
-
-The corpus is produced by ``migration_scenario_validation/tools/
-build_history_corpus.py``.  This module is the only place the methodology
-pipeline learns where the examples live and which files play which role.
-"""
+"""Read frozen examples and their workspace-specific repository policy."""
 from __future__ import annotations
 
 import hashlib
@@ -12,11 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# Fallback policy for corpora built before the spec carried an explicit
-# repository policy (the windows_to_kylin corpus).  A corpus that declares
-# ``policy`` in index.json overrides these; other scenarios must declare theirs.
-ALLOWED_REPOS = {"libuv", "libarchive"}
-HELD_OUT_REPOS = {"poco", "nginx", "curl", "opencv"}
 ROLES = ("before", "after", "context", "tests")
 
 
@@ -111,20 +101,8 @@ def load_corpus(root: Path) -> HistoryCorpus:
 
     scenario = str(index.get("scenario") or "")
     policy = index.get("policy") or {}
-    allowed = {
-        str(item).lower()
-        for item in (
-            policy["library_source_repos"]
-            if "library_source_repos" in policy
-            else ALLOWED_REPOS
-        )
-    }
-    held_out = {
-        str(item).lower()
-        for item in (
-            policy["held_out_repos"] if "held_out_repos" in policy else HELD_OUT_REPOS
-        )
-    }
+    allowed = {str(item).lower() for item in policy.get("library_source_repos", [])}
+    held_out = {str(item).lower() for item in policy.get("held_out_repos", [])}
     if not allowed:
         raise CorpusError(f"history index declares no library_source_repos: {index_path}")
     overlap = allowed & held_out

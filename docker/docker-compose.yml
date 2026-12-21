@@ -24,6 +24,7 @@ services:
       - type: bind
         source: ${CM_REPO_PATH:?set CM_REPO_PATH}
         target: ${CM_REPO_PATH:?set CM_REPO_PATH}
+        read_only: true
       - type: bind
         source: ${CM_RELEASE_ROOT:?set CM_RELEASE_ROOT}
         target: ${CM_RELEASE_ROOT:?set CM_RELEASE_ROOT}
