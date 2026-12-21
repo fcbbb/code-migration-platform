@@ -1,5 +1,6 @@
 import http from "node:http";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdir, realpath, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 
@@ -31,6 +32,7 @@ interface ExecResult {
   exitCode: number;
   output: Buffer;
   durationMs: number;
+  totalBytes?: number;
 }
 
 interface ControlledBashResult {
@@ -371,9 +373,9 @@ export function allowedCwd(value: string): string {
 
 export function canonicalResult(result: ExecResult): ControlledBashResult {
   const limit = Number(process.env.COMPONENT_DSH_OUTPUT_LIMIT || DEFAULT_OUTPUT_LIMIT);
-  const originalBytes = result.output.byteLength;
+  const originalBytes = result.totalBytes ?? result.output.byteLength;
   let output = result.output;
-  let truncated = false;
+  let truncated = originalBytes > output.byteLength;
   if (Number.isFinite(limit) && limit >= 2_000 && output.byteLength > limit) {
     const side = Math.floor(limit / 2);
     output = Buffer.concat([
@@ -403,10 +405,60 @@ function renderOutput(result: ControlledBashResult): string {
   ].join("\n");
 }
 
+// Host mode is a controller-only choice for trusted projects, not a sandbox.
+async function executeOnHost(
+  cwd: string, command: string, seconds: number, signal: AbortSignal,
+): Promise<ExecResult> {
+  if (process.getuid?.() === 0 || process.getgid?.() === 0 ||
+      process.env.COMPONENT_DSH_CONTAINER_NAME !== "host-migration" ||
+      process.env.COMPONENT_DSH_SUBMISSION_MODE !== "none" ||
+      process.env.COMPONENT_DSH_SUBMISSION_ROLE !== "task") {
+    throw new Error("Host execution requires a non-root migration controller");
+  }
+  const directory = allowedCwd(await realpath(allowedCwd(cwd)));
+  // In particular, do not pass the headless process's model credentials to Bash.
+  const env = JSON.parse(requiredEnvironment("COMPONENT_DSH_HOST_COMMAND_ENV"));
+  if (!env || typeof env.PATH !== "string") throw new Error("Invalid host command environment");
+  signal.throwIfAborted();
+  const started = performance.now();
+  return new Promise((resolve, reject) => {
+    const child = spawn("/bin/bash", ["--noprofile", "--norc", "-c", command], {
+      cwd: directory, env, detached: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const collect = (chunk: Buffer) => {
+      const remaining = DEFAULT_OUTPUT_LIMIT - totalBytes;
+      if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
+      totalBytes += chunk.length;
+    };
+    child.stdout.on("data", collect);
+    child.stderr.on("data", collect);
+    const terminate = () => {
+      if (!child.pid) return;
+      try { process.kill(-child.pid, "SIGKILL"); }
+      catch (error: any) { if (error.code !== "ESRCH") reject(error); }
+    };
+    let expired = false;
+    const timer = setTimeout(() => { expired = true; terminate(); }, seconds * 1000);
+    signal.addEventListener("abort", terminate, { once: true });
+    child.once("error", reject);
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", terminate);
+      if (signal.aborted) return reject(signal.reason);
+      resolve({ exitCode: expired ? 124 : (code ?? 1), output: Buffer.concat(chunks),
+        totalBytes, durationMs: Math.round(performance.now() - started) });
+    });
+  });
+}
+
 export function apply(ctx: any): void {
+  const host = process.env.COMPONENT_DSH_HOST_COMMAND_ENV !== undefined;
   const controlledBash = defineTool({
     name: "controlled_bash",
-    description: "Execute one non-interactive Bash command in the selected isolated task container.",
+    description: host ? "Execute Bash on the host, starting in the migration copy."
+      : "Execute one non-interactive Bash command in the selected isolated task container.",
     parameters: {
       command: {
         type: "string",
@@ -416,7 +468,7 @@ export function apply(ctx: any): void {
       cwd: {
         type: "string",
         required: true,
-        description: "Absolute working directory inside the container.",
+        description: host ? "Absolute working directory in the migration copy." : "Absolute working directory inside the container.",
       },
       timeout_seconds: {
         type: "number",
@@ -440,7 +492,7 @@ export function apply(ctx: any): void {
     },
     async execute(args, execution) {
       const expectedContainer = requiredEnvironment("COMPONENT_DSH_CONTAINER_NAME");
-      const cwd = cwdOrFallback(args.cwd);
+      const cwd = host ? args.cwd || requiredEnvironment("COMPONENT_DSH_DEFAULT_CWD") : cwdOrFallback(args.cwd);
       const configuredLimit = Number(requiredEnvironment("COMPONENT_DSH_COMMAND_TIMEOUT"));
       if (!Number.isFinite(configuredLimit) || configuredLimit < 1) {
         throw new Error("COMPONENT_DSH_COMMAND_TIMEOUT must be a positive number");
@@ -449,6 +501,9 @@ export function apply(ctx: any): void {
         throw new Error("timeout_seconds must be a positive number");
       }
       const timeoutSeconds = Math.min(args.timeout_seconds, configuredLimit);
+      if (host) {
+        return canonicalResult(await executeOnHost(cwd, args.command, timeoutSeconds, execution.signal));
+      }
       const result = await executeInContainer(
         expectedContainer,
         cwd,

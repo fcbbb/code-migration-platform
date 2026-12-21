@@ -205,8 +205,8 @@ export function registerWorkspaceTools(ctx, methodRoot) {
   for (const validate of [false, true]) {
     ctx.tools.register(defineTool({
       name: validate ? 'migration_validate' : 'migration_run',
-      description: validate ? '手动复验或补验。按 task 和 run_id 在隔离环境验证，允许指定目标镜像 image 和测试命令 command；通过后自动收录案例。'
-        : '直接迁移当前仓库或 projects 下的项目。根据用户意图填写 scenario（如 cuda_to_musa）和 instructions。无需现有场景、案例、镜像配置或组件库。仅对已有 migrations 任务填写 task，否则省略 task，单项目也省略 project。仅复用当前工作区组件，自动验证并在通过后后台维护本工作区组件库，无需另调抽取工具。仅当用户要求不验证时设 skip_validation=true。mode 默认 auto，大仓库自动分批；batch 强制分批，direct 单次执行。分批由后端管理，无需提供运行 ID。用 job_output 查看进度。',
+      description: validate ? '手动复验或补验。按 task 和 run_id 在新副本中沿用原执行环境验证，指定 image 改用 Docker，可指定测试命令 command；通过后自动收录案例。'
+        : '直接迁移当前仓库或 projects 下的项目。默认在宿主环境执行，仅用于可信项目。根据用户意图填写 scenario（如 cuda_to_musa）和 instructions。无需现有场景、案例、镜像配置或组件库。仅对已有 migrations 任务填写 task，否则省略 task，单项目也省略 project。仅复用当前工作区组件，自动验证并在通过后后台维护本工作区组件库，无需另调抽取工具。仅当用户要求不验证时设 skip_validation=true。mode 默认 auto，大仓库自动分批；batch 强制分批，direct 单次执行。分批由后端管理，无需提供运行 ID。用 job_output 查看进度。',
       parameters: { scenario: { type: 'string', required: true }, task: validate ? { type: 'string', required: true } : { type: 'string' },
         ...(validate ? { run_id: { type: 'string', required: true }, image: { type: 'string' }, command: { type: 'string' } }
           : { project: { type: 'string' }, instructions: { type: 'string' }, skip_validation: { type: 'boolean' },

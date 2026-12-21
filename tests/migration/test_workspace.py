@@ -81,6 +81,7 @@ def test_automatic_cycle_stays_in_workspace(tmp_path, monkeypatch, capsys):
     import sys
     from component_method.workflow import workspace_migration as flow
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('COMPONENT_MIGRATION_BACKEND', 'host')
 
     for key in ('OPENAI_API_KEY', 'MODEL_NAME', 'OPENAI_API_BASE'):
         monkeypatch.setenv(key, 'fixture')
@@ -108,7 +109,7 @@ def test_automatic_cycle_stays_in_workspace(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(flow, 'extract', extract)
     monkeypatch.setattr(migration, '_agent', agent)
-    monkeypatch.setattr(migration, 'execute_invocation', lambda *args: (ProcessResult(0, 'ok', ''), {}))
+    monkeypatch.setattr(migration, 'validate_host', lambda *args: (ProcessResult(0, 'ok', ''), {}))
     first = tmp_path / 'first'
     first.mkdir()
     (first / 'main.c').write_text('original')
@@ -128,7 +129,7 @@ def test_automatic_cycle_stays_in_workspace(tmp_path, monkeypatch, capsys):
     second.mkdir()
     (second / 'main.c').write_text('original')
     (second / 'Makefile').write_text('test:')
-    monkeypatch.setattr(migration, 'execute_invocation', lambda *args: (ProcessResult(1, '', 'failed'), {}))
+    monkeypatch.setattr(migration, 'validate_host', lambda *args: (ProcessResult(1, '', 'failed'), {}))
     result = migration.execute(WorkspaceContext(second), 'demo', 'second', project='.')
     assert strategies[-1] == 'cold_start'
     assert result['status'] == 'failed' and 'case_id' not in result

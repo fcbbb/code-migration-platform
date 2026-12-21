@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
+  apply,
   allowedCwd,
   canonicalResult,
   decodeDockerStream,
@@ -110,4 +114,34 @@ test('migration exec identity must match the non-root container, other tasks kee
   assert.throws(() => execUser('502:502'), /must match/);
   process.env.COMPONENT_DSH_EXEC_USER = '0:0';
   assert.throws(() => execUser('0:0'), /non-root/);
+});
+
+
+test("host migration runs with controller environment, bounded cwd and timeout", {
+  skip: process.getuid?.() === 0 || process.getgid?.() === 0,
+}, async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "host migration-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(tmpdir(), join(dir, "outside"));
+  const settings = {
+    COMPONENT_DSH_ALLOWED_CWDS: JSON.stringify([dir]), COMPONENT_DSH_CONTAINER_NAME: "host-migration",
+    COMPONENT_DSH_HOST_COMMAND_ENV: JSON.stringify({ PATH: "/bin:/usr/bin", TOOL_TEST: "ready" }),
+    COMPONENT_DSH_SUBMISSION_MODE: "none", COMPONENT_DSH_SUBMISSION_ROLE: "task",
+    COMPONENT_DSH_COMMAND_TIMEOUT: "1", OPENAI_API_KEY: "not-for-child",
+  };
+  for (const [key, value] of Object.entries(settings)) {
+    const saved = process.env[key];
+    t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
+    process.env[key] = value;
+  }
+  let tool;
+  apply({ tools: { register: value => { tool = value; } } });
+  const run = (command, cwd = dir) => tool.execute({ command, cwd, timeout_seconds: 5 },
+    { signal: new AbortController().signal });
+  const result = await run('printf "%s:%s:%s" "$PWD" "$TOOL_TEST" "$OPENAI_API_KEY"');
+  assert.equal(result.output, `${dir}:ready:`);
+  await assert.rejects(run("pwd", join(dir, "outside")), /outside the allowed/);
+  assert.equal((await run("sleep 10")).exit_code, 124);
+  process.env.COMPONENT_DSH_SUBMISSION_MODE = "files";
+  await assert.rejects(run("pwd"), /non-root migration controller/);
 });

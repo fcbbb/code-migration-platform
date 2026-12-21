@@ -229,13 +229,19 @@ C/C++ 使用 C++ 后端，保留根目录 `compile_commands.json` 中支持的�
 
 ### 迁移任务和复验
 
-在 `migrations/demo/tasks/one/source/` 放置可交给 Agent 的源码，在同级 `task.json` 配置：
+`migration_run` 直接迁移当前仓库或 `projects/` 下的项目时，默认在运行 DSH Web 的环境中执行，不再启动单独的迁移容器。Web 本身若在容器中，宿主环境就是该容器。迁移在源码副本中执行，验证使用新的副本。项目根目录已有 `.venv/bin/python` 时优先使用该虚拟环境，否则使用服务启动时的 `PATH`。请提前安装项目的运行和测试依赖；不会自动安装依赖或继承交互式 shell 的全部环境变量。
+
+**宿主模式仅用于可信仓库。** 请用非 root 用户和用户组运行服务。起始工作目录检查和环境变量过滤不构成沙箱，命令仍能访问该用户有权限的文件和网络。启动服务前设置 `COMPONENT_MIGRATION_BACKEND=docker` 可改用 Docker；仅设置 `COMPONENT_MIGRATION_IMAGE` 也会选用 Docker。显式指定 `COMPONENT_MIGRATION_BACKEND=host` 可让直接迁移使用宿主模式。
+
+`migration_validate` 根据 `run_id` 在副本中复验，默认沿用原执行方式，指定 `image` 时改用 Docker，不调用模型。旧运行记录仍按 Docker 复验。结果位于 `results/migrations/<场景>/<任务>/<run_id>/`，报告位于 `reports/migrations/<场景>/<任务>/<run_id>/`。复验前不要直接在结果目录运行测试或修改文件。
+
+预定义的旧式任务继续使用 Docker。在 `migrations/demo/tasks/one/source/` 放置源码，在同级 `task.json` 配置：
 
 ```json
 {"instructions":"将旧接口替换为新接口", "image":"my-toolchain:local", "validate":"python -m unittest"}
 ```
 
-仅打开可信工作区。镜像须在本机存在，支持 `sleep`、Bash 和验证工具。`migration_run` 使用同场景库和源码副本，`migration_validate` 通过 `run_id` 在新的副本上复验，不调用模型。结果位于 `reports/migrations/<场景>/<任务>/<run_id>/`，复验需同一镜像 ID。此验证只执行指定命令，不等价于旧实验的隐藏评测。旧 `task.yaml` 不会被自动执行；需要明确准备源码和上述配置，不要把答案、隐藏测试或密钥放入 `source/`。
+镜像须在本机存在，支持 `sleep`、Bash 和验证工具。此验证只执行指定命令，不等价于旧实验的隐藏评测。旧 `task.yaml` 不会被自动执行；不要把答案、隐藏测试或密钥放入 `source/`。
 
 项目附带一个 DSH Web 插件 `dsh/plugins/component-method-console`。它不 fork
 DSH 前端，而是在 `dsh web` 的左侧栏增加一个 **“共性组件”** 全局入口：

@@ -13,7 +13,7 @@ from component_method.agent_runtime.dsh_headless import DshHeadlessBackend
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("COMPONENT_DSH_REAL_INTEGRATION") != "1",
-    reason="set COMPONENT_DSH_REAL_INTEGRATION=1 to run the Docker-backed DSH POC",
+    reason="set COMPONENT_DSH_REAL_INTEGRATION=1 to run DSH integration tests",
 )
 
 
@@ -28,7 +28,18 @@ class _ModelHandler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(length))
         type(self).requests.append(payload)
         request_number = len(type(self).requests)
-        if request_number == 1:
+        if hasattr(self, 'host_workspace') and request_number % 2:
+            source = next(self.host_workspace.tasks.iterdir()) / 'source'
+            command = ('test -z "$OPENAI_API_KEY" && printf changed > one.txt' if request_number == 1 else
+                       'test "$(cat one.txt)" = changed && printf updated > two.txt')
+            content = None
+            tool_call = {
+                'index': 0, 'id': f'call-edit-{request_number}', 'type': 'function',
+                'function': {'name': 'controlled_bash', 'arguments': json.dumps({
+                    'command': command, 'cwd': str(source), 'timeout_seconds': 10})},
+            }
+            finish_reason = 'tool_calls'
+        elif request_number == 1:
             content = None
             tool_call = {
                 "index": 0,
@@ -46,7 +57,7 @@ class _ModelHandler(BaseHTTPRequestHandler):
                 },
             }
             finish_reason = "tool_calls"
-        elif request_number == 2:
+        elif request_number == 2 and not hasattr(self, 'host_workspace'):
             content = None
             tool_call = {
                 "index": 0,
@@ -232,3 +243,37 @@ def test_real_dsh_headless_tool_loop_and_resume(tmp_path):
             container.remove(force=True)
         except Exception:
             pass
+
+
+@pytest.mark.skipif(not os.getuid() or not os.getgid(), reason='requires non-root user')
+def test_host_migration_with_real_dsh(tmp_path, monkeypatch):
+    from component_method.workspace import WorkspaceContext, migration, migration_batches
+
+    class HostHandler(_ModelHandler):
+        requests = []
+        host_workspace = WorkspaceContext(tmp_path)
+
+    def reject_docker():
+        pytest.fail('host migration should never start a Docker client')
+
+    monkeypatch.setattr(migration.docker, 'from_env', reject_docker)
+    monkeypatch.setattr(migration_batches, 'BATCH_SIZE', 1)
+    monkeypatch.delenv('COMPONENT_MIGRATION_IMAGE', raising=False)
+    monkeypatch.delenv('COMPONENT_MIGRATION_BACKEND', raising=False)
+    monkeypatch.setenv('MODEL_NAME', 'fixture-model')
+    monkeypatch.setenv('OPENAI_API_KEY', 'fixture-key')
+    (tmp_path / 'Makefile').write_text('test:\n\ttest "$$(cat one.txt)" = changed && test "$$(cat two.txt)" = updated\n')
+    (tmp_path / 'example.c').write_text('int x;')
+    with ThreadingHTTPServer(('127.0.0.1', 0), HostHandler) as server:
+        monkeypatch.setenv('OPENAI_API_BASE', f'http://127.0.0.1:{server.server_port}/v1')
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            result = migration.execute(HostHandler.host_workspace, 'demo', 'example', project='.', mode='batch')
+        finally:
+            server.shutdown()
+    assert result['status'] == 'passed'
+    assert len(HostHandler.requests) == 4
+    assert not (tmp_path / 'one.txt').exists()
+    assert (tmp_path / result['result'] / 'two.txt').read_text() == 'updated'
+    report = next((tmp_path / 'reports').rglob('report.json'))
+    assert json.loads(report.read_text())['runtime']['backend'] == 'host'

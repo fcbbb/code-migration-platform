@@ -1,4 +1,4 @@
-"""Pinned DeepSeek Harness headless backend with a container-only Bash tool."""
+"""Pinned DeepSeek Harness headless backend with a controlled Bash tool."""
 
 from __future__ import annotations
 
@@ -223,6 +223,10 @@ class DshHeadlessBackend:
             "COMPONENT_DSH_JOB_ROOT": str(request.output_dir / "method_jobs"),
             "PYTHONUNBUFFERED": "1",
         }
+        if request.host_command_env is not None:
+            if request.role != 'task' or request.submission_mode != 'none' or request.container_name != 'host-migration':
+                raise ValueError('Host commands are only available to host migration tasks')
+            environment['COMPONENT_DSH_HOST_COMMAND_ENV'] = json.dumps(request.host_command_env)
         if request.method_registry is not None:
             environment["COMPONENT_DSH_RUN_REGISTRY"] = str(
                 request.method_registry.expanduser().resolve()

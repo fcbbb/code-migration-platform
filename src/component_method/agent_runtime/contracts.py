@@ -34,6 +34,7 @@ class AgentRunRequest:
     method_task_id: str | None = None
     method_offline_tasks: Path | None = None
     container_exec_user: str | None = None
+    host_command_env: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
