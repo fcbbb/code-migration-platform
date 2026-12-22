@@ -4,7 +4,7 @@
 # the same absolute path at run time, because the pipeline passes
 # Path(__file__)-derived absolute paths as Docker bind-mount sources.
 ARG BASE_IMAGE=python:3.12-slim
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS console_runtime
 
 ARG TARGETARCH
 ARG CM_UID=1000

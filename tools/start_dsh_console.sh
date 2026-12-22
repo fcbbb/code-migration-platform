@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Start the DSH Web console for the Component Method pipeline.
+# Start the DSH Web console or terminal chat for the Component Method pipeline.
 #
+#   ./tools/start_dsh_console.sh --cli    # interactive terminal, no Web server
 #   ./tools/start_dsh_console.sh
 #   ./tools/start_dsh_console.sh --check  # sync dependencies and check runtime only
 #   ./tools/start_dsh_console.sh --port 8080 --open
@@ -16,6 +17,7 @@ cd "$REPO"
 
 PORT="${DSH_WEB_PORT:-3080}"
 HOST="${DSH_WEB_HOST:-127.0.0.1}"
+CLI=0
 OPEN=0
 CHECK=0
 WORKSPACES=""
@@ -25,6 +27,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="$2"; shift 2 ;;
     --host) HOST="$2"; shift 2 ;;
+    --cli) CLI=1; shift ;;
     --open) OPEN=1; shift ;;
     --check) CHECK=1; shift ;;
     --dsh-home) DSH_HOME="$2"; shift 2 ;;
@@ -57,7 +60,9 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 export UV_PROJECT_ENVIRONMENT="${CM_WEB_VENV:-$REPO/.venv}"
 unset VIRTUAL_ENV PYTHONHOME
-uv sync --locked --inexact --python 3.12 --extra multilanguage
+if [ "${CM_PREBUILT_VENV:-0}" != 1 ]; then
+  uv sync --locked --inexact --python 3.12 --extra multilanguage
+fi
 export VIRTUAL_ENV="$UV_PROJECT_ENVIRONMENT"
 export COMPONENT_DSH_PYTHON_BIN="$VIRTUAL_ENV/bin/python"
 export PYTHONPATH="$REPO/src"
@@ -138,6 +143,10 @@ export COMPONENT_DSH_METHOD_ROOT="$REPO"
 # and is needed by the full pipeline.  Use the sibling layout when present.
 if [ -d "$(dirname "$REPO")/offline_artifacts" ]; then
   export COMPONENT_METHOD_RELEASE_ROOT="${COMPONENT_METHOD_RELEASE_ROOT:-$(dirname "$REPO")}"
+fi
+
+if [ "$CLI" = 1 ]; then
+  exec "$NODE" "$REPO/dsh/plugins/component-method-console/src/terminal.js"
 fi
 
 "$COMPONENT_DSH_PYTHON_BIN" -m component_method.web_profile \

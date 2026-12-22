@@ -32,6 +32,12 @@ class _ReadyImages:
         return SimpleNamespace(id="sha256:built"), []
 
 
+def test_offline_release_never_builds_missing_images(monkeypatch):
+    monkeypatch.setenv("CM_OFFLINE_IMAGE", "component-method/toolchains:offline-test")
+    with pytest.raises(docker.errors.ImageNotFound, match="offline-test"):
+        build_helpers._ensure_image(SimpleNamespace(images=_ReadyImages()))
+
+
 def test_missing_image_is_built_within_the_deadline():
     client = SimpleNamespace(images=_ReadyImages())
 

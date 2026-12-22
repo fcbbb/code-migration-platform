@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim AS repo_tools
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bash git ripgrep coreutils findutils \

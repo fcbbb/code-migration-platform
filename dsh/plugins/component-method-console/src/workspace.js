@@ -138,7 +138,7 @@ async function modelEnvironment(ctx, agent, scanOnly) {
     OPENAI_BASE_URL: profile.baseURL, OPENAI_API_KEY: credential.value };
 }
 
-function runPipeline(root, args, cwd, handle, modelEnv) {
+export function runPipeline(root, args, cwd, handle, modelEnv) {
   const child = spawn(process.env.COMPONENT_DSH_PYTHON_BIN || 'python3', args, {
     cwd, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, COMPONENT_METHOD_RUN_ROOT: join(root, '.agent'),
@@ -155,65 +155,74 @@ function runPipeline(root, args, cwd, handle, modelEnv) {
 }
 
 export function registerWorkspaceTools(ctx, methodRoot) {
+  const workspace = exec => sessionWorkspace(ctx.workspaceRegistry, exec.agent.id);
+  async function submit(exec, { root, args, label, info, scanOnly, validate }) {
+    // Manual revalidation remains available offline without an extraction model.
+    const env = modelEnvironment(ctx, exec.agent, scanOnly);
+    const modelEnv = validate ? await env.catch(() => ({})) : await env;
+    if (info.project) modelEnv.COMPONENT_JOB_PROGRESS = '1';
+    const jobId = ctx.jobs.start({ kind: 'method-stage', owner: exec.agent.id, label,
+      toolCall: { callId: exec.callId, rootCallId: exec.rootCallId }, outputLimitBytes: 16384,
+      run: handle => runPipeline(root, args, methodRoot(), handle, modelEnv) });
+    return { result: JSON.stringify({ jobId, ...info }) };
+  }
+  for (const tool of workspaceTools(workspace, submit, { background: true })) ctx.tools.register(tool);
+}
+
+// Both surfaces validate the same arguments and resolve projects and versions identically.
+export function workspaceTools(workspace, submit, { background = false } = {}) {
+  const jobHint = background ? '用 job_output 查看进度和结果。' : '';
+  const tools = [];
   const output = { schema: { type: 'object', additionalProperties: false, properties: { result: { type: 'string', required: true } } },
     render: (_, value) => [{ type: 'text', text: value.result }] };
-  ctx.tools.register(defineTool({
+  tools.push(defineTool({
     name: 'component_workspace_inspect', description: '列出当前 DSH 工作区的源码项目、迁移示例、待迁移任务、普通组件库和迁移库。',
     parameters: {}, output,
     async execute(_, exec) {
-      return { result: JSON.stringify(inspectWorkspace(sessionWorkspace(ctx.workspaceRegistry, exec.agent.id))) };
+      return { result: JSON.stringify(inspectWorkspace(workspace(exec))) };
     },
   }));
-  ctx.tools.register(defineTool({
+  tools.push(defineTool({
     name: 'component_extract',
-    description: '用户要求“对工作仓库提取共性组件”“提取当前仓库公共组件”或普通组件抽取时调用此工具，默认审核、验证并发布。当前仓库或唯一项目省略 project 或传空字符串；多项目未指定目标时先用 component_workspace_inspect 并询问用户。除非用户明确限定语言，否则省略 languages 或传 []，由后端自动发现所有支持的源码语言（python、cpp、java），不要猜测。scan_only=true 只扫描候选，不调用模型。用 job_output 查看结果。',
+    description: '用户要求“对工作仓库提取共性组件”“提取当前仓库公共组件”或普通组件抽取时调用此工具，默认审核、验证并发布。当前仓库或唯一项目省略 project 或传空字符串；多项目未指定目标时先用 component_workspace_inspect 并询问用户。除非用户明确限定语言，否则省略 languages 或传 []，由后端自动发现所有支持的源码语言（python、cpp、java），不要猜测。scan_only=true 只扫描候选，不调用模型。' + jobHint,
     parameters: {
       project: { type: 'string' },
       languages: { type: 'array', items: { type: 'string', enum: ['python', 'cpp', 'java'] } },
       scan_only: { type: 'boolean' },
     }, output,
     async execute({ project, languages, scan_only }, exec) {
-      const owner = exec.agent.id;
-      const root = sessionWorkspace(ctx.workspaceRegistry, owner);
+      const root = workspace(exec);
       // Some providers fill optional tool arguments with empty strings and arrays.
       const target = projectName(root, project?.trim() === '' ? undefined : project);
       project = target === '.' ? basename(root) : target;
       const args = ['-m', 'component_method.workflow.workspace_extract', '--workspace', root, `--project=${target}`];
       for (const language of new Set(languages ?? [])) args.push('--language', language);
       if (scan_only) args.push('--scan-only');
-      const modelEnv = { ...await modelEnvironment(ctx, exec.agent, scan_only), COMPONENT_JOB_PROGRESS: '1' };
-      const jobId = ctx.jobs.start({ kind: 'method-stage', owner, label: `${scan_only ? '扫描' : '抽取'}普通组件 ${project}`,
-        toolCall: { callId: exec.callId, rootCallId: exec.rootCallId }, outputLimitBytes: 16384,
-        run: handle => runPipeline(root, args, methodRoot(), handle, modelEnv) });
-      return { result: JSON.stringify({ jobId, project }) };
+      return submit(exec, { root, args, info: { project }, scanOnly: scan_only,
+        label: `${scan_only ? '扫描' : '抽取'}普通组件 ${project}` });
     },
   }));
-  ctx.tools.register(defineTool({
+  tools.push(defineTool({
     name: 'migration_extract', description: '从已验证迁移案例 corpus（优先）、用户 examples 或冻结 history 抽取、审核并发布迁移组件。scan_only 只扫描。首次迁移无需先抽取。',
     parameters: { scenario: { type: 'string', required: true }, source: { type: 'string', enum: ['history', 'examples', 'corpus'] }, scan_only: { type: 'boolean' } }, output,
     async execute({ scenario, source, scan_only }, exec) {
-      const owner = exec.agent.id;
-      const root = sessionWorkspace(ctx.workspaceRegistry, owner);
+      const root = workspace(exec);
       const args = migrationArgs(root, scenario, scan_only, source);
-      const modelEnv = await modelEnvironment(ctx, exec.agent, scan_only);
-      const jobId = ctx.jobs.start({ kind: 'method-stage', owner, label: `${scan_only ? '校验' : '抽取'}迁移示例 ${scenario}`,
-        toolCall: { callId: exec.callId, rootCallId: exec.rootCallId }, outputLimitBytes: 16384,
-        run: handle => runPipeline(root, args, methodRoot(), handle, modelEnv) });
-      return { result: JSON.stringify({ jobId, scenario }) };
+      return submit(exec, { root, args, info: { scenario }, scanOnly: scan_only,
+        label: `${scan_only ? '校验' : '抽取'}迁移示例 ${scenario}` });
     },
   }));
   for (const validate of [false, true]) {
-    ctx.tools.register(defineTool({
+    tools.push(defineTool({
       name: validate ? 'migration_validate' : 'migration_run',
       description: validate ? '手动复验或补验。按 task 和 run_id 在新副本中沿用原执行环境验证，指定 image 改用 Docker，可指定测试命令 command；通过后自动收录案例。'
-        : '直接迁移当前仓库或 projects 下的项目。默认在宿主环境执行，仅用于可信项目。根据用户意图填写 scenario（如 cuda_to_musa）和 instructions。无需现有场景、案例、镜像配置或组件库。仅对已有 migrations 任务填写 task，否则省略 task，单项目也省略 project。仅复用当前工作区组件，自动验证并在通过后后台维护本工作区组件库，无需另调抽取工具。仅当用户要求不验证时设 skip_validation=true。mode 默认 auto，大仓库自动分批；batch 强制分批，direct 单次执行。分批由后端管理，无需提供运行 ID。用 job_output 查看进度。',
+        : '直接迁移当前仓库或 projects 下的项目。默认在宿主环境执行，仅用于可信项目。根据用户意图填写 scenario（如 cuda_to_musa）和 instructions。无需现有场景、案例、镜像配置或组件库。仅对已有 migrations 任务填写 task，否则省略 task，单项目也省略 project。仅复用当前工作区组件，自动验证并在通过后后台维护本工作区组件库，无需另调抽取工具。仅当用户要求不验证时设 skip_validation=true。mode 默认 auto，大仓库自动分批；batch 强制分批，direct 单次执行。分批由后端管理，无需提供运行 ID。' + jobHint,
       parameters: { scenario: { type: 'string', required: true }, task: validate ? { type: 'string', required: true } : { type: 'string' },
         ...(validate ? { run_id: { type: 'string', required: true }, image: { type: 'string' }, command: { type: 'string' } }
           : { project: { type: 'string' }, instructions: { type: 'string' }, skip_validation: { type: 'boolean' },
               mode: { type: 'string' } }) }, output,
       async execute({ scenario, task, project, instructions, skip_validation, mode, run_id, image, command }, exec) {
-        const owner = exec.agent.id;
-        const root = sessionWorkspace(ctx.workspaceRegistry, owner);
+        const root = workspace(exec);
         const args = migrationBase(root, scenario);
         if (validate) {
           if (!/^[a-f0-9]{32}$/.test(run_id) || !task) throw new Error('无效任务或运行 ID');
@@ -241,14 +250,10 @@ export function registerWorkspaceTools(ctx, methodRoot) {
         }
         localPath(root, 'results', 'migrations', scenario, task);
         args.push(`--task=${task}`);
-        // Manual revalidation remains available offline without an extraction model.
-        const modelEnv = validate ? await modelEnvironment(ctx, exec.agent, false).catch(() => ({}))
-          : await modelEnvironment(ctx, exec.agent, false);
-        const jobId = ctx.jobs.start({ kind: 'method-stage', owner, label: `${validate ? '验证' : '迁移'} ${scenario}/${task}`,
-          toolCall: { callId: exec.callId, rootCallId: exec.rootCallId }, outputLimitBytes: 16384,
-          run: handle => runPipeline(root, args, methodRoot(), handle, modelEnv) });
-        return { result: JSON.stringify({ jobId, scenario, task }) };
+        return submit(exec, { root, args, info: { scenario, task }, validate,
+          label: `${validate ? '验证' : '迁移'} ${scenario}/${task}` });
       },
     }));
   }
+  return tools;
 }

@@ -33,6 +33,11 @@ export TMPDIR="${TMPDIR:-/tmp}"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" \
          "$COMPONENT_METHOD_RUN_ROOT" "$DSH_HOME"
 
+# The foreground terminal needs neither a Web bind address nor a browser.
+if [[ "${1:-}" == --cli ]]; then
+  exec "$REPO/tools/start_dsh_console.sh" --cli --dsh-home "$DSH_HOME"
+fi
+
 # DSH rejects wildcard --host values. Bind one concrete container interface.
 HOST_IP="${DSH_WEB_HOST:-}"
 if [ -z "$HOST_IP" ]; then

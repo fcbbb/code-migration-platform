@@ -66,6 +66,9 @@ def _build_image(client: docker.DockerClient, *, timeout: float) -> Any:
 def _ensure_image(
     client: docker.DockerClient, *, timeout: float | None = None
 ) -> tuple[str, str]:
+    if offline_image := os.environ.get("CM_OFFLINE_IMAGE"):
+        # An offline release must never fall back to a registry build.
+        return client.images.get(offline_image).id, offline_image
     try:
         image = client.images.get(IMAGE_TAG)
     except docker.errors.ImageNotFound:

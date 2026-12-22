@@ -1,0 +1,24 @@
+# build_offline.sh prepends Dockerfile.runtime so even isolated Buildx builders
+# use the target platform's base stage, not a tag from the host image store.
+FROM console_runtime
+
+USER root
+WORKDIR /opt/component-method
+ENV COMPONENT_DSH_METHOD_ROOT=/opt/component-method \
+    CM_WEB_VENV=/opt/component-method/.venv \
+    COMPONENT_DSH_STAGE_RUNTIME=docker \
+    COMPONENT_DSH_DOCKER_SOCKET=/var/run/docker.sock \
+    DSH_PUBLIC_URL=http://localhost:3080
+
+COPY dsh/ ./dsh/
+RUN cd dsh && npm ci --no-audit --no-fund && npm run build && test -x node_modules/.bin/dsh
+COPY pyproject.toml uv.lock README.md LICENSE THIRD_PARTY_NOTICES.md ./
+COPY src/ ./src/
+COPY config/ ./config/
+COPY tools/ ./tools/
+RUN uv sync --locked --no-cache --python /usr/local/bin/python --extra multilanguage \
+    && chmod +x tools/start_dsh_console.sh
+
+ENV CM_PREBUILT_VENV=1 UV_OFFLINE=1 PIP_NO_INDEX=1 npm_config_offline=true
+USER cm
+HEALTHCHECK --interval=10s --timeout=5s --retries=6 CMD ["node", "/usr/local/bin/cm-healthcheck.mjs"]

@@ -181,6 +181,7 @@ python -m component_method.workflow.run_stage \
 ```bash
 ./tools/start_dsh_console.sh --check  # 只同步和检查，不启动服务
 ./tools/start_dsh_console.sh          # 同步、检查并启动 Web
+./tools/start_dsh_console.sh --cli    # 纯终端对话，不启动 Web
 ```
 
 Docker 不可用时 `--check` 会失败；正常启动会警告，但仍可使用 Web 与离线扫描。在 DSH 中打开已有目录并新建会话。无需另建工作区配置。工作区是 DSH 注册的目录，不是终端 `cd` 后的路径。仅打开可信目录。
@@ -262,6 +263,38 @@ DSH 前端，而是在 `dsh web` 的左侧栏增加一个 **“共性组件”**
 详细说明见 `dsh/plugins/component-method-console/README.md`。
 
 ## Docker 运行
+
+### 双架构离线包（模型走 API）
+
+联网构建机需要 Git、Docker Buildx 和能运行 `linux/amd64`、`linux/arm64` 的 Docker 引擎（非本机架构需配置模拟器）。在仓库根目录执行 `./tools/build_offline.sh`，两套镜像都通过断网检查后，拿到 `dist/component-method-offline-时间戳-linux-amd64-arm64.tar.gz`。
+
+将一个压缩包复制到目标 Linux 机器（只需本机 Docker，不需要 Buildx 或源码），在空目录运行：
+
+```bash
+tar -xzf component-method-offline-*-linux-amd64-arm64.tar.gz
+cd component-method-offline
+./start.sh        # 默认 Web，也可显式使用 ./start.sh --web
+# 或者在无浏览器的机器上运行：
+./start.sh --cli  # 前台终端对话，不启动 Web，不绑定端口
+```
+
+启动脚本根据 Docker 引擎架构只加载对应镜像。两种模式共用 `workspaces/` 和同一容器名，一次只运行一种。用户项目额外依赖需自备。容器可访问 Docker socket，仅用于可信项目。
+
+**Web 模式**：打开日志里的登录链接，在「设置 → 模型」配置可访问的 API。`Ctrl+C` 只退出日志，用 `docker stop component-method-offline` 停止服务，再切换到终端模式。
+
+**终端模式**：将项目目录放到 `workspaces/` 下，例如 `workspaces/demo/`，然后在交互式终端启动 `./start.sh --cli`。默认工作区是 `default`。示例输入：
+
+```text
+/workspace demo
+/inspect
+请只扫描当前仓库的公共组件候选，不要抽取。
+```
+
+`/workspace` 列出目录，`/inspect` 本地查看项目、迁移场景和已发布的组件库，均不需要模型。首次自然语言对话会提示补全支持工具调用的 OpenAI 兼容 Chat Completions API 地址（例如 `https://example.org/v1`）、模型名和密钥。也可在启动前导出 `OPENAI_API_BASE`、`MODEL_NAME`、`OPENAI_API_KEY`。容器内的 `localhost` 指容器自身。终端不读取 Web 会话凭据；交互输入的密钥不回显、不写入配置文件。用 `/model` 重新配置。
+
+对话可调用与 Web 相同的工作区检查、普通组件抽取、迁移组件抽取、迁移和复验工具。检查以外的任务会显示参数，输入 `y` 确认后在前台执行，直接回车取消。对话、工作区信息和工具结果会发送给所选模型，请先确认数据可以提供给该 API。`/new`、切换工作区或重新配置模型会清空对话。`/exit` 退出并停止容器，工作区和 `.dsh-home/` 保留。
+
+### 开发模式
 
 仓库提供 `docker/` 运行镜像和 `tools/docker_*.sh` 启动脚本。默认方式是
 **单应用容器 + 宿主机 Docker socket + 仓库同路径 bind mount**：

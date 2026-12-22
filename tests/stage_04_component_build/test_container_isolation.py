@@ -29,6 +29,14 @@ def agent_container(tmp_path):
     )
 
 
+def test_offline_checker_sources_use_host_paths(monkeypatch, tmp_path):
+    shared = tmp_path / "checkers"
+    monkeypatch.setenv("CM_OFFLINE_CHECKERS", str(shared))
+    volumes = _task_visible_volumes(tmp_path, tmp_path / "output", submission_directory=tmp_path / "submission")
+    assert volumes[str(shared / "submission.py")] == {"bind": "/component-tools/check_output.py", "mode": "ro"}
+    assert volumes[str(shared / "submission_support.py")] == {"bind": "/component-tools/language_support.py", "mode": "ro"}
+
+
 def test_actual_agent_mounts_pass_isolation(agent_container):
     _verify_isolated_container(agent_container)
 

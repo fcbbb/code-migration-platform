@@ -123,11 +123,16 @@ def _task_visible_volumes(
         volumes[str(component_workspace.resolve())] = {"bind": COMPONENT_DIRECTORY, "mode": "ro"}
     if submission_directory is not None:
         volumes[str(submission_directory.resolve())] = {"bind": OUTPUT_DIRECTORY, "mode": "rw"}
-        checker = Path(__file__).resolve().parents[1] / "submission.py"
-        volumes[str(checker)] = {"bind": CHECKER_PATH, "mode": "ro"}
         from component_method.languages.python import submission_support
 
-        volumes[str(Path(submission_support.__file__).resolve())] = {
+        checker = Path(__file__).resolve().parents[1] / "submission.py"
+        support = Path(submission_support.__file__).resolve()
+        # Sibling containers resolve bind sources on the Docker host, not in the app image.
+        if shared := os.environ.get("CM_OFFLINE_CHECKERS"):
+            checker = Path(shared) / checker.name
+            support = Path(shared) / support.name
+        volumes[str(checker)] = {"bind": CHECKER_PATH, "mode": "ro"}
+        volumes[str(support)] = {
             "bind": "/component-tools/language_support.py", "mode": "ro"}
     return volumes
 
