@@ -17,7 +17,7 @@ from component_method.languages.contracts import RuntimeInvocation
 from component_method.workflow.json_io import load_json, write_json
 from component_method.workflow.runtime_environment import default_image
 from .libraries import regular_files
-from .migration_batches import plan_batches, run_batches
+from .migration_batches import normalize_sources, plan_batches, restore_encodings, run_batches
 from .migration_host import environment, validate_host
 from .corpus import digest, record_case, knowledge
 
@@ -201,7 +201,8 @@ def _execute_locked(ws, scenario, task, version, project, instructions, skip_val
         library = None
         if strategy == 'component_assisted':
             suffix = () if version == 'legacy' else ('versions', version)
-            library = ws.path('libraries', 'migration', scenario, *suffix)
+            library = (ws.path('.agent', 'tasks', run_id, 'shared-library') if spec.get('shared_library')
+                       else ws.path('libraries', 'migration', scenario, *suffix))
             if not library.is_dir():
                 raise ValueError('原组件库版本不可用')
     else:
@@ -215,6 +216,7 @@ def _execute_locked(ws, scenario, task, version, project, instructions, skip_val
             _snapshot(ws, source, before)
             _copy(before, run / 'source')
             spec = _discover(before)
+            spec['source_encodings'] = normalize_sources(run / 'source')
             spec.update(image=os.getenv('COMPONENT_MIGRATION_IMAGE') or os.getenv('COMPONENT_MULTILANGUAGE_IMAGE'),
                         instructions=instructions or f'Migrate this project: {scenario}. Preserve functionality and tests.')
             if legacy:
@@ -232,7 +234,8 @@ def _execute_locked(ws, scenario, task, version, project, instructions, skip_val
                 spec['image'] = None
             library, version, cases = knowledge(ws, scenario, version, run)
             strategy = 'component_assisted' if library else 'case_assisted' if cases else 'cold_start'
-            spec.update(identity, strategy=strategy, version=version, cases=cases)
+            spec.update(identity, strategy=strategy, version=version, cases=cases,
+                        shared_library=library == run / 'shared-library')
             plan = plan_batches(before, mode)
             spec.update(mode='batch' if plan else 'direct', skip_validation=skip_validation)
             if plan:
@@ -249,6 +252,7 @@ def _execute_locked(ws, scenario, task, version, project, instructions, skip_val
             image = _agent(run, library, agent_spec)
         published = run / ('published-' + uuid4().hex)
         _snapshot(ws, run / 'source', published, baseline=before)
+        restore_encodings(published, spec.get('source_encodings', {}))
         hashes = digest(published)
         if not hashes:
             raise ValueError('迁移后没有可发布的源码')

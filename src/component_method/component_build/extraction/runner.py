@@ -19,6 +19,7 @@ import yaml
 
 from component_method.agent_runtime import (
     AgentRunRequest,
+    AgentRunResult,
     BackendSettings,
     create_agent_backend,
     selected_backend_name,
@@ -30,9 +31,13 @@ from component_method.agent_runtime.stage_plane import (
     stage_runtime_reason,
 )
 
+from component_method.agent_runtime.status import NO_VALIDATED_SUBMISSION, SUBMITTED
+
 from ..scheduling import scheduled_agent
 from ..workspace import COMPONENT_DIRECTORY, TASK_RUNTIME_ACTIVATION, prepare_component_mount
-from ..submission import CHECKER_PATH, OUTPUT_DIRECTORY, file_submission_instructions, load_submission
+from ..submission import (
+    CHECKER_PATH, MANIFEST_NAME, OUTPUT_DIRECTORY, file_submission_instructions, load_submission,
+)
 
 from ..context.support import write_json
 
@@ -419,6 +424,54 @@ class ComponentAgentRunner:
             },
         )
 
+    def _finish_file_submission(
+        self, *, output_dir: Path, submission_directory: Path, agent_role: str,
+        backend_result: AgentRunResult, status_record: dict[str, Any],
+        integrity: dict[str, Any] | None = None,
+        previous_manifest: os.stat_result | None = None,
+    ) -> dict[str, Any]:
+        """Validate files even if a clean DSH turn omitted the completion marker."""
+        (output_dir / "submission.txt").write_text(backend_result.final_output, encoding="utf-8")
+        status_path = output_dir / "agent_status.json"
+        write_json(status_path, status_record)
+        if backend_result.status not in {SUBMITTED, NO_VALIDATED_SUBMISSION}:
+            self._write_failure_manifest(
+                output_dir, submission_directory, backend_result.status, backend_result.error
+            )
+            raise RuntimeError(
+                "agent backend did not submit a result "
+                f"(backend={self.backend_name}, status={backend_result.status}, "
+                f"error={backend_result.error})"
+            )
+        if integrity is not None and not integrity["unchanged"]:
+            detail = {key: integrity[key][:20] for key in ("added", "removed", "changed")}
+            self._write_failure_manifest(output_dir, submission_directory, "WorkspaceModified", detail)
+            raise RuntimeError(
+                "host stage modified the read-only workspace: "
+                f"{json.dumps(detail, ensure_ascii=False)}"
+            )
+        try:
+            # A resumed container can still see a previous attempt's files. A
+            # new checker record may revalidate them, but a bare final cannot.
+            if backend_result.status == NO_VALIDATED_SUBMISSION and previous_manifest is not None:
+                current = (submission_directory / MANIFEST_NAME).lstat()
+                if (current.st_ino, current.st_size, current.st_mtime_ns) == (
+                    previous_manifest.st_ino, previous_manifest.st_size, previous_manifest.st_mtime_ns
+                ):
+                    raise ValueError("resumed agent did not rewrite the previous manifest")
+            result = load_submission(submission_directory, agent_role)
+        except (ValueError, OSError, SyntaxError, TypeError, KeyError) as exc:
+            self._write_failure_manifest(output_dir, submission_directory, "InvalidSubmission", str(exc))
+            raise RuntimeError(
+                "agent did not produce a valid file submission: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        # Keep exit_status and error exactly as reported by the backend.
+        write_json(status_path, {**status_record, "file_submission_validated": True})
+        write_json(output_dir / "agent_result.json", result)
+        (output_dir / "failure.json").unlink(missing_ok=True)
+        return result
+
     @scheduled_agent
     def run_workspace_agent(
         self,
@@ -507,6 +560,9 @@ class ComponentAgentRunner:
             submission_directory = output_dir / "file_submissions" / uuid.uuid4().hex
             submission_directory.mkdir(parents=True)
             submission_directory.chmod(0o777)
+        manifest = submission_directory / MANIFEST_NAME
+        previous_manifest = manifest.lstat() if manifest.exists() else None
+        (output_dir / "agent_result.json").unlink(missing_ok=True)
         container = None
         try:
             container = self.docker_client.containers.create(
@@ -601,13 +657,12 @@ class ComponentAgentRunner:
                 )
                 self._write_failure_manifest(output_dir, submission_directory, "AgentProcessError", str(exc))
                 raise
-            (output_dir / "submission.txt").write_text(
-                backend_result.final_output, encoding="utf-8"
-            )
-            write_json(
-                output_dir / "agent_status.json",
-                {
-                    "return_code": 0 if backend_result.status == "Submitted" else None,
+            return self._finish_file_submission(
+                output_dir=output_dir, submission_directory=submission_directory,
+                agent_role=agent_role, backend_result=backend_result,
+                previous_manifest=previous_manifest,
+                status_record={
+                    "return_code": 0 if backend_result.status in {SUBMITTED, NO_VALIDATED_SUBMISSION} else None,
                     "exit_status": backend_result.status,
                     "reported_cost_usd": backend_result.reported_cost_usd,
                     "api_calls": backend_result.model_calls,
@@ -627,18 +682,6 @@ class ComponentAgentRunner:
                     "submission_directory": str(submission_directory),
                 },
             )
-            if backend_result.status != "Submitted":
-                self._write_failure_manifest(
-                    output_dir, submission_directory, backend_result.status, backend_result.error
-                )
-                raise RuntimeError(
-                    "agent backend did not submit a result "
-                    f"(backend={self.backend_name}, status={backend_result.status}, "
-                    f"error={backend_result.error})"
-                )
-            result = load_submission(submission_directory, agent_role)
-            write_json(output_dir / "agent_result.json", result)
-            return result
         finally:
             if container is not None:
                 try:
@@ -772,11 +815,12 @@ class ComponentAgentRunner:
         )
         (output_dir / "agent_task.txt").write_text(task, encoding="utf-8")
         self._write_host_runtime_environment(output_dir)
+        (output_dir / "agent_result.json").unlink(missing_ok=True)
         before = self._workspace_hashes(workspace_root)
 
         def status_record(status: str, *, error: Any = None, result: Any = None) -> dict[str, Any]:
             return {
-                "return_code": 0 if status in {"Submitted", "NoValidatedSubmission"} else None,
+                "return_code": 0 if status in {SUBMITTED, NO_VALIDATED_SUBMISSION} else None,
                 "exit_status": status,
                 "reported_cost_usd": result.reported_cost_usd if result is not None else None,
                 "api_calls": result.model_calls if result is not None else None,
@@ -837,49 +881,13 @@ class ComponentAgentRunner:
         report = self._write_host_integrity(
             output_dir, before, self._workspace_hashes(workspace_root)
         )
-        (output_dir / "submission.txt").write_text(
-            backend_result.final_output, encoding="utf-8"
-        )
-        write_json(
-            output_dir / "agent_status.json",
-            status_record(
+        return self._finish_file_submission(
+            output_dir=output_dir, submission_directory=submission_directory,
+            agent_role=agent_role, backend_result=backend_result, integrity=report,
+            status_record=status_record(
                 backend_result.status, error=backend_result.error, result=backend_result
             ),
         )
-        if backend_result.status not in {"Submitted", "NoValidatedSubmission"}:
-            self._write_failure_manifest(
-                output_dir, submission_directory, backend_result.status, backend_result.error
-            )
-            raise RuntimeError(
-                "agent backend did not finish on the host plane "
-                f"(backend={self.backend_name}, status={backend_result.status}, "
-                f"error={backend_result.error})"
-            )
-        if not report["unchanged"]:
-            detail = {
-                "added": report["added"][:20],
-                "removed": report["removed"][:20],
-                "changed": report["changed"][:20],
-            }
-            self._write_failure_manifest(
-                output_dir, submission_directory, "WorkspaceModified", detail
-            )
-            raise RuntimeError(
-                "host stage modified the read-only workspace: "
-                f"{json.dumps(detail, ensure_ascii=False)}"
-            )
-        try:
-            result = load_submission(submission_directory, agent_role)
-        except (ValueError, OSError, SyntaxError) as exc:
-            self._write_failure_manifest(
-                output_dir, submission_directory, "InvalidSubmission", str(exc)
-            )
-            raise RuntimeError(
-                "host stage did not produce a valid file submission: "
-                f"{type(exc).__name__}: {exc}"
-            ) from exc
-        write_json(output_dir / "agent_result.json", result)
-        return result
 
     def run_validation_agent(
         self,

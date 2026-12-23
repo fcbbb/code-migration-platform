@@ -251,6 +251,15 @@ async function executeInContainer(
   return { exitCode, output, durationMs: Math.round(performance.now() - started) };
 }
 
+// Legacy source listings can be GBK; never change protocol/marker parsing.
+function displayText(output: Buffer): string {
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(output); }
+  catch {
+    try { return new TextDecoder("gb18030", { fatal: true }).decode(output); }
+    catch { return output.toString("utf8"); }
+  }
+}
+
 export function firstEffectiveLine(output: Buffer): string | undefined {
   return output.toString("utf8").split(/\r?\n/).find((line) => line.trim())?.trim();
 }
@@ -390,7 +399,7 @@ export function canonicalResult(result: ExecResult): ControlledBashResult {
     duration_ms: result.durationMs,
     output_bytes: originalBytes,
     truncated,
-    output: output.toString("utf8"),
+    output: displayText(output),
   };
 }
 

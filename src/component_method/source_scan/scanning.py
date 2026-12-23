@@ -3,6 +3,8 @@
 from pathlib import Path
 from typing import Any, Iterator
 
+from component_method.source_text import read_source
+
 from component_method.languages.base import SourceBackend
 from component_method.languages.registry import BackendSelection, LanguageRegistry, default_registry, normalize_languages
 
@@ -15,7 +17,7 @@ def source_files(root: Path, source_subdir: str, selection: BackendSelection
             backend.set_repository(root)
     for path, backend in selection.discover(root, source_subdir, preserve_backend_order=True):
         try:
-            source = path.read_text(encoding="utf-8")
+            source = read_source(path)
         except (UnicodeDecodeError, OSError):
             continue
         if source.strip():

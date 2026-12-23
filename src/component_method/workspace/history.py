@@ -3,6 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from component_method.source_text import decode_source
+
 from component_method.languages.registry import default_registry
 from component_method.source_scan.history_packets import build_packets
 from component_method.workflow.json_io import write_json
@@ -29,7 +31,9 @@ def _example(source: Path, output: Path, scenario: str, *, changed=None) -> dict
             data = path.read_bytes()
             if not data or b'\0' in data:
                 continue
-            data.decode('utf-8')
+            text, encoding = decode_source(data)
+            if encoding != 'utf-8':
+                data = text.encode('utf-8')
             dest = repo / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
@@ -39,22 +43,25 @@ def _example(source: Path, output: Path, scenario: str, *, changed=None) -> dict
         raise ValueError(f'{source.name} 缺少非空 before/after 文本文件')
     if {p[7:]: hashes[p] for p in roles['before']} == {p[6:]: hashes[p] for p in roles['after']}:
         raise ValueError(f'{source.name} 的 before/after 没有变化')
-    suffixes = {Path(name).suffix for name in roles['after']}
+    # A migration may change languages between snapshots, or include helper scripts.
+    suffixes = {Path(name).suffix.lower() for name in hashes}
     registry = default_registry()
-    matches = []
-    for language in registry.language_ids:
-        backend = registry.resolve({'languages': [{'id': language}]}).single()
+    selection = registry.resolve({'languages': [{'id': key} for key in registry.language_ids]})
+    owners = {}
+    for backend, _ in selection.entries:
         extensions = set(backend.scan_policy()['extensions'])
-        if language == 'cpp':
+        if backend.language_id == 'cpp':
             extensions.update({'.mu', '.cu', '.cuh', '.muh'})
-        if extensions & suffixes:
-            matches.append((backend, sorted(extensions)))
-    if len(matches) != 1:
-        raise ValueError(f'{source.name} 无法唯一确定语言，请拆分示例或提供冻结 history')
-    backend, extensions = matches[0]
+        elif backend.language_id == 'python':
+            extensions.add('.pyi')
+        for suffix in sorted(extensions & suffixes):
+            if suffix in owners:
+                raise ValueError(f'{source.name} 文件类型 {suffix} 匹配多个语言后端')
+            owners[suffix] = backend
+    if not owners:
+        raise ValueError(f'{source.name} 未找到受支持的源码文件，请检查语言后端或提供冻结 history')
     packet = build_packets(repo, {'capability': source.name, 'portable': True}, source.name, roles,
-                           scenario=scenario, language=backend.language_id, backend_id=backend.backend_id,
-                           scan_extensions=extensions)
+                           scenario=scenario, owners=owners)
     digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
     row = {'task_id': source.name, 'capability': source.name, 'packet': packet,
            'source': {'repo': source.name, 'commit': digest}}

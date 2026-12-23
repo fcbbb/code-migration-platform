@@ -73,7 +73,7 @@ class DshHeadlessBackend:
         profile_name: str | None = None,
         compatibility: Mapping[str, Any] | None = None,
         context_window: int = 262_144,
-        max_output_tokens: int = 8_192,
+        max_output_tokens: int = 32_768,
         runtime_activation: str = "",
     ) -> None:
         default_repository = Path(__file__).resolve().parents[3]

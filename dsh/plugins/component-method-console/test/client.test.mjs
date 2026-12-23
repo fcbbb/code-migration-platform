@@ -131,7 +131,7 @@ test("host plugin registers the API prefix and serves run artifacts and componen
   };
 
   assert.equal(hostName, "component-method-console");
-  assert.deepEqual(hostInject, ["webServer", "connection", "workspaceRegistry", "tools", "jobs"]);
+  assert.deepEqual(hostInject, ["webServer", "connection", "workspaceRegistry", "tools", "jobs", "fs"]);
   applyHost(ctx);
 
   assert.equal(routes.length, 1);

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { apply } from '../src/index.js';
+import { apply, installSourceReader } from '../src/index.js';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 
@@ -184,4 +184,38 @@ test('migration_run registers and queues a project without a predefined task', a
   assert.equal(result.status, 'completed', output);
   assert.ok(output.split('\n').includes('--mode=batch'));
   assert.ok(!output.includes('--resume-run'));
+});
+
+
+test('shared library is visible across sessions without shadowing private components', async t => {
+  const { a, b, get, call } = setup(t);
+  const old = process.env.COMPONENT_WORKSPACES_ROOT;
+  t.after(() => { if (old === undefined) delete process.env.COMPONENT_WORKSPACES_ROOT; else process.env.COMPONENT_WORKSPACES_ROOT = old; });
+  process.env.COMPONENT_WORKSPACES_ROOT = resolve(a, '..');
+  const root = join(a, '..', '_shared/libraries/migration/port');
+  mkdirSync(join(root, 'versions/v1'), { recursive: true });
+  writeFileSync(join(root, 'current.json'), '{"version":"v1"}');
+  writeFileSync(join(root, 'versions/v1/manifest.json'), '{"components":[{"bundle_id":"one"}]}');
+  mkdirSync(join(b, 'libraries/migration/port'), { recursive: true });
+  writeFileSync(join(b, 'libraries/migration/port/manifest.json'), '{"components":[{"bundle_id":"one"}]}');
+  assert.equal((await get('a')).data.total, 1);
+  assert.equal((await get('b')).data.total, 2);
+  assert.equal((await get('b', 'components/shared%3Amigration%3Aport/one')).statusCode, 200);
+  assert.deepEqual(JSON.parse((await call('a', 'component_workspace_inspect')).result).sharedLibraries.migration, ['port']);
+});
+
+test('Web source reader decodes GBK and preserves binary and permission failures', async () => {
+  const target = { displayPath: 'src/main.cpp' };
+  const error = Object.assign(new Error('not text'), {code: 'FS_NOT_TEXT'});
+  const fs = { async readText() { throw error; }, async readBytes() { return Buffer.from('d6d0cec4', 'hex'); },
+    async stat() { return {size: 4}; } };
+  const restore = installSourceReader(fs);
+  assert.equal(await fs.readText(target), '中文');
+  assert.deepEqual(await Array.fromAsync(await fs.streamText(target)), ['中文']);
+  fs.readBytes = async () => Buffer.from([0, 1]);
+  await assert.rejects(fs.readText(target), error);
+  error.code = 'FS_DENIED';
+  fs.readBytes = () => assert.fail('must not retry denied reads');
+  await assert.rejects(fs.readText(target), error);
+  restore();
 });

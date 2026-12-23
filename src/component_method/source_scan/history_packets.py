@@ -4,12 +4,15 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from component_method.source_text import read_source
+
 from component_method.component_build.methodology.corpus import file_sha256 as _sha256_file
+from component_method.languages.base import SourceBackend
 from .prepare_migration_inputs import build_inputs
 
 
 def _read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8", errors="replace")
+    return read_source(path)
 
 
 def _unit_key(unit: dict[str, Any]) -> tuple[str, str]:
@@ -52,6 +55,7 @@ def _history_payload(
     role_files: dict[str, list[str]],
     task_id: str,
     capability: str,
+    owners: dict[str, SourceBackend],
 ) -> dict[str, Any]:
     """Re-label scanner output: after units are focus, everything else context."""
     ordered: dict[tuple[str, str], dict[str, Any]] = {}
@@ -74,9 +78,10 @@ def _history_payload(
         for relative in role_files[role]:
             if relative in parsed_files:
                 continue
+            owner = owners.get(Path(relative).suffix.lower())
             ordered[("file", relative)] = _fallback_unit(
                 workspace, relative, gap_reasons.get(relative, "no source units"),
-                raw["language"], raw["backend_id"]
+                owner.language_id if owner else "text", owner.backend_id if owner else "text@1"
             )
             parsed_files.add(relative)
             fallback_files.append(relative)
@@ -159,18 +164,14 @@ def build_packets(
     role_files: dict[str, list[str]],
     *,
     scenario: str,
-    language: str,
-    backend_id: str,
-    scan_extensions: list[str],
+    owners: dict[str, SourceBackend],
 ) -> dict[str, Any]:
     config = {
         "task_id": task_id,
         "scenario": scenario,
-        "language": language,
-        "backend_id": backend_id,
         "repository_root": str(workspace),
         "packet_config": {
-            "extensions": scan_extensions,
+            "extensions": sorted(owners),
             "excluded_directory_names": [".git", "__pycache__"],
             "excluded_filenames": [],
             "max_file_bytes": 8 * 1024 * 1024,
@@ -180,9 +181,7 @@ def build_packets(
     }
     with tempfile.TemporaryDirectory(prefix=f"history-scan-{task_id}-") as temporary:
         scan_root = Path(temporary)
-        build_inputs(config, task_root=scan_root)
-        raw_path = scan_root / "inputs" / "focus_context_packets.json"
-        raw_payload = json.loads(raw_path.read_text(encoding="utf-8"))
+        raw_payload = build_inputs(config, task_root=scan_root, history_owners=owners)
 
     if example.get('portable'):
         raw_payload['source'] = workspace.name
@@ -198,6 +197,7 @@ def build_packets(
         role_files=role_files,
         task_id=task_id,
         capability=str(example.get("capability") or ""),
+        owners=owners,
     )
     packet_path = inputs / "focus_context_packets.json"
     packet_path.write_text(

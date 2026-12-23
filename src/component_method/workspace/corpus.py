@@ -45,6 +45,17 @@ def knowledge(ws, scenario, version, run):
         parts = base if version == 'legacy' else (*base, 'versions', version)
         if load_json(ws.path(*parts, 'manifest.json')).get('components'):
             return ws.path(*parts), version, []
+    if not version:
+        from .shared import shared_version
+        shared = shared_version('migration', scenario)
+        if shared:
+            # Pin a relocatable snapshot, including for interrupted batch runs.
+            snapshot = run / 'shared-library'
+            for file in regular_files(shared):
+                dest = snapshot / file.relative_to(shared)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, dest)
+            return snapshot, shared.name, []
     cases = []
     for kind, root in (
         ('corpus', ws.path('.agent', 'corpus', 'migrations', scenario)),

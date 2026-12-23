@@ -28,7 +28,7 @@ _KNOWN_STATUSES = {
 def normalize_status(exit_status: str | None, *, return_code: int | None) -> str:
     """Map backend-specific termination details to the public status contract."""
     status = str(exit_status or "").strip()
-    if status == SUBMITTED and return_code not in (None, 0):
+    if status in {SUBMITTED, NO_VALIDATED_SUBMISSION} and return_code not in (None, 0):
         return AGENT_PROCESS_ERROR
     if status in _KNOWN_STATUSES:
         return status

@@ -12,6 +12,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from component_method.source_text import read_source
+
 EXTRACTION_STATUSES = ("ready", "no_component", "uncertain")
 COMPONENT_STATUSES = ("draft_ready", "not_extractable")
 COMPONENT_TYPES = (
@@ -225,7 +227,7 @@ def source_units(backend, repository_root: Path, file_id: str) -> list[Any]:
     try:
         if not path.is_file():
             return []
-        return backend.extract_units(file_id, path.read_text(encoding="utf-8"))
+        return backend.extract_units(file_id, read_source(path))
     except (OSError, UnicodeError, ValueError, RuntimeError):
         return []
 

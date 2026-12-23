@@ -419,15 +419,21 @@ def result_from_dsh_events(
         ) or "DSH process failed"
         status = _dsh_error_status(error_message or "DSH process failed", resume_requested=resume_requested)
         completion_validated = False
-    elif completion_validated:
-        status = SUBMITTED
-        error_message = None
-    elif completion_not_required and reason_kind in (None, "completed"):
-        status = SUBMITTED
-        error_message = None
     elif step_limited:
         status = LIMITS_EXCEEDED
         error_message = fallback_error
+    elif final_reason is not None and reason_kind != "completed":
+        # A completion marker must never override an abnormal final event.
+        if reason_kind in ("aborted", "interrupted"):
+            status = STOPPED_BY_USER
+        elif reason_kind == "max-tokens":
+            status = LIMITS_EXCEEDED
+        else:
+            status = AGENT_PROCESS_ERROR
+        error_message = str(final_reason)
+    elif completion_validated or completion_not_required:
+        status = SUBMITTED
+        error_message = None
     elif step_limit is not None and max_step >= step_limit:
         status = LIMITS_EXCEEDED
         error_message = None
@@ -435,14 +441,10 @@ def result_from_dsh_events(
         status = NO_VALIDATED_SUBMISSION
         error_message = None
 
-    if status == NO_VALIDATED_SUBMISSION and reason_kind in {"aborted", "interrupted"}:
-        status = STOPPED_BY_USER
-    elif status == NO_VALIDATED_SUBMISSION and reason_kind == "max-tokens":
-        status = LIMITS_EXCEEDED
-    elif status == NO_VALIDATED_SUBMISSION and reason_kind == "error":
-        status = AGENT_PROCESS_ERROR
-    if status != SUBMITTED and error_message is None:
-        error_message = str(final_reason or status)
+    if status != SUBMITTED:
+        completion_validated = False
+        if error_message is None:
+            error_message = str(final_reason or status)
 
     return AgentRunResult(
         status=status,

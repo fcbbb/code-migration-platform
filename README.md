@@ -201,7 +201,7 @@ Docker 不可用时 `--check` 会失败；正常启动会警告，但仍可使�
 
 直接在 DSH 打开源码仓库（如 `flask/`）并新建会话，无需创建 `projects/`。在「设置 → 模型」添加 OpenAI Chat Completions 提供商，保存 API 地址、密钥和模型，在会话中选择该模型。普通抽取与迁移抽取在提交任务时读取当前选择，不需要在 `.env` 重复配置，不支持的协议会明确报错。
 
-对话示例：“扫描当前仓库，只扫描不抽取。” 确认候选数量后输入：“对工作仓库提取共性组件。” 直接打开仓库时省略 `project` 或使用仓库目录名，`.agent/` 位于仓库根目录，扫描排除该目录。建议将 `.agent/` 加入本地 Git 忽略规则，避免提交源码快照和运行记录。
+对话示例：“扫描当前仓库，只扫描不抽取。” 确认候选数量后输入：“对工作仓库提取普通共性组件。” 直接打开仓库时省略 `project` 或使用仓库目录名，`.agent/` 位于仓库根目录，扫描排除该目录。建议将 `.agent/` 加入本地 Git 忽略规则，避免提交源码快照和运行记录。
 
 多项目模式仍可将源码放在 `projects/demo/`，在 DSH 打开包含 `projects/` 的上一级目录。无需准备 `offline_artifacts`、任务配置、向量或迁移示例。在对话框中输入：
 
@@ -222,7 +222,24 @@ Docker 不可用时 `--check` 会失败；正常启动会警告，但仍可使�
 
 C/C++ 使用 C++ 后端，保留根目录 `compile_commands.json` 中支持的编译参数和仓库内头文件路径。Java 自动挂载仓库根目录 `lib/`、`libs/` 中的本地 JAR。工具会识别常见构建文件，但不会执行仓库的构建脚本或自动下载 Maven、Gradle、Conan、vcpkg 依赖。需要额外系统库、私有依赖或指定工具链时，管理员可用 `COMPONENT_MULTILANGUAGE_IMAGE` 覆盖自动选择；自定义镜像需自带 Python 驱动环境及相应依赖。
 
+### 跨工作区共享已发布组件库
+
+“共性组件”面板可筛选全部来源、当前工作区或共享组件库。默认不共享任何私有项目。需要共享时，在系统仓库根目录使用与服务一致的 `COMPONENT_WORKSPACES_ROOT`，手动发布已经审核的版本（不是 `.agent/tasks` 下的临时产物）：
+
+```bash
+PYTHONPATH=src .venv/bin/python -m component_method.workspace.shared publish ../workspaces/A migration cuda_to_musa
+PYTHONPATH=src .venv/bin/python -m component_method.workspace.shared publish ../workspaces/A general demo
+PYTHONPATH=src .venv/bin/python -m component_method.workspace.shared import ../workspaces/B general demo
+```
+
+`publish` 将当前库的整个版本复制到工作区集合的 `_shared/libraries/<类型>/<名称>/`，所有连接该集合的工作区均可查看。发布前检查库中的代码、来源和说明是否适合共享。`import` 将共享版本复制为目标工作区同名库的新当前版本。两种操作均保留旧版本。实际迁移优先复用同场景本地库，没有时自动复用共享库，续跑使用启动时保存的副本。共享库不是迁移前后对照，不能代替抽取所需的案例。
+
 ### 从历史示例抽取迁移组件
+
+只说“提取共性组件”时先确认类型；要提取迁移模式，请明确说“提取 demo 的迁移共性组件”。缺少案例时停止并提示补充，不会先试普通抽取或自动执行项目迁移。
+
+同一案例可以包含 C/C++、Python 和 Java。`.pyi` 按 Python 处理，未知 stub 保留文件级证据。源码优先读取 UTF-8，失败后尝试 GB18030（含 GBK）；普通扫描和迁移示例使用 UTF-8 快照。项目迁移只转换工作副本中识别到的源码和构建文件，同路径文件发布时恢复原编码。DSH Web 对常用源码类型提供 8 MiB 以内的 GBK 读取兼容，不改变通用编辑工具的写入规则。
+
 
 在 `migrations/demo/examples/<示例名>/before/` 和 `after/` 放置改动前后的文本源码，或在 `migrations/demo/history/` 提供带 `policy.library_source_repos` 的冻结语料。只有 `spec.yaml` 不等于已有冻结语料。待迁移任务放在 `tasks/`，不会参与抽取。
 

@@ -113,8 +113,8 @@ def base_environment(node: Path, work: Path) -> dict[str, str]:
     env.setdefault("OPENAI_API_KEY", "dummy")
     env.setdefault("COMPONENT_DSH_REQUEST_TIMEOUT_MS", "600000")
     env.setdefault("COMPONENT_DSH_MAX_RETRIES", "0")
-    env.setdefault("COMPONENT_DSH_CONTEXT_WINDOW", "8192")
-    env.setdefault("COMPONENT_DSH_MAX_OUTPUT_TOKENS", "1024")
+    env.setdefault("COMPONENT_DSH_CONTEXT_WINDOW", "262144")
+    env.setdefault("COMPONENT_DSH_MAX_OUTPUT_TOKENS", "32768")
     env.setdefault("COMPONENT_DSH_SYSTEM_PROMPT", "console verification")
     return env
 

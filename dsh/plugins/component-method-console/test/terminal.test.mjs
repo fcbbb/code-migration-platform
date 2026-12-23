@@ -71,6 +71,7 @@ test('terminal handles tool calls, confirms a real scan, and resets context on w
   assert.match(output, /扫描完毕/);
   assert.doesNotMatch(output, /test-key/);
   assert.equal(requests[0].model, 'mock');
+  assert.equal(requests[0].max_tokens, 32_768);
   assert.equal(requests[0].path, '/v1/chat/completions');
   assert.equal(requests[0].auth, 'Bearer test-key');
   assert.deepEqual(JSON.parse(requests[1].messages.at(-1).content).projects, ['demo']);
@@ -80,6 +81,16 @@ test('terminal handles tool calls, confirms a real scan, and resets context on w
   assert.match(result.output, /no_candidates|scanned/);
   assert.equal(readdirSync(join(home, 'other/.agent/tasks')).length, 1);
   assert.deepEqual(requests[4].messages.map(m => m.role), ['system', 'user']);
+});
+
+test('terminal checks the human prompt before offering an unrelated job for confirmation', async t => {
+  const home = workspace(t);
+  const { requests, url } = await provider(t, [call('component_extract', {}),
+    call('migration_run', { scenario: 'port' }), { content: '请提供迁移案例' }]);
+  await chat(home, ['提取迁移共性组件', '/exit'],
+    { OPENAI_API_BASE: url, MODEL_NAME: 'mock', OPENAI_API_KEY: 'test-key' });
+  for (const req of requests.slice(1)) assert.match(req.messages.at(-1).content, /只能使用 migration_extract/);
+  assert.deepEqual(readdirSync(join(home, 'default')), []);
 });
 
 test('denial, unknown tools and model errors leave the workspace untouched', async t => {

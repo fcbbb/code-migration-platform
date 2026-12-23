@@ -22,6 +22,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from component_method.source_text import read_source
+
+from component_method.languages.base import SourceBackend
 from component_method.runtime_paths import resolve_release_path
 from component_method.workflow.json_io import load_json, write_json
 
@@ -73,7 +76,7 @@ def _source_files(
         if path.is_symlink():
             gaps.append({"file_id": path.relative_to(workspace).as_posix(), "reason": "symlink"})
             continue
-        if not path.is_file() or path.suffix not in extensions:
+        if not path.is_file() or path.suffix.lower() not in extensions:
             continue
         relative = path.relative_to(workspace)
         if any(part in excluded_dirs for part in relative.parts[:-1]):
@@ -284,20 +287,31 @@ def _packets(
     return packets
 
 
-def build_inputs(config: dict[str, Any], *, task_root: Path | None = None) -> dict[str, Any]:
+def build_inputs(
+    config: dict[str, Any], *, task_root: Path | None = None,
+    history_owners: dict[str, SourceBackend] | None = None,
+) -> dict[str, Any]:
     """Build ``inputs/focus_context_packets.json`` for one migration task."""
     task_root = (task_root or ROOT).resolve()
     migration = config.get("migration") or {}
     scenario = str(migration.get("scenario") or config.get("scenario") or "")
-    language = str(config.get("language") or migration.get("language") or "cpp")
-    backend = _backend(language)
-    backend_id = str(config.get("backend_id") or backend.backend_id)
-    if not backend_id.startswith(f"{language}@"):
-        raise RuntimeError(f"backend identity does not match {language}: {backend_id}")
+    if history_owners:
+        backends = {owner.language_id: owner for owner in history_owners.values()}
+        backend = next(iter(backends.values()))
+        language = backend.language_id if len(backends) == 1 else "mixed"
+        backend_id = backend.backend_id if len(backends) == 1 else "mixed@1"
+    else:
+        language = str(config.get("language") or migration.get("language") or "cpp")
+        backend = _backend(language)
+        backend_id = str(config.get("backend_id") or backend.backend_id)
+        if not backend_id.startswith(f"{language}@"):
+            raise RuntimeError(f"backend identity does not match {language}: {backend_id}")
+        backends = {language: backend}
 
     workspace = _workspace_from_config(config)
-    if hasattr(backend, "set_repository"):
-        backend.set_repository(workspace)
+    for owner in backends.values():
+        if hasattr(owner, "set_repository"):
+            owner.set_repository(workspace)
 
     packet_config = dict(config.get("packet_config") or {})
     extensions, excluded_dirs, excluded_filenames, max_file_bytes = _packet_scan_options(
@@ -320,11 +334,12 @@ def build_inputs(config: dict[str, Any], *, task_root: Path | None = None) -> di
     for path in files:
         file_id = path.relative_to(workspace).as_posix()
         try:
-            source = path.read_text(encoding="utf-8")
+            source = read_source(path)
         except (OSError, UnicodeError) as exc:
             gaps.append({"file_id": file_id, "reason": f"unreadable: {exc}"})
             continue
-        units, error = _units_for(backend, file_id, source)
+        owner = history_owners[path.suffix.lower()] if history_owners else backend
+        units, error = _units_for(owner, file_id, source)
         if error is not None:
             gaps.append({"file_id": file_id, "reason": f"parse failed: {error}"})
             continue
@@ -333,7 +348,9 @@ def build_inputs(config: dict[str, Any], *, task_root: Path | None = None) -> di
             continue
         parsed.append((file_id, units, len(source.splitlines())))
 
-    if not parsed:
+    # History packets retain whole-file spans for symbol-free headers and scripts.
+    # Normal source extraction still requires a real parsed unit.
+    if not parsed and not history_owners:
         raise RuntimeError(
             f"no extractable source units in {workspace}; "
             f"checked {len(files)} files and recorded {len(gaps)} gaps"

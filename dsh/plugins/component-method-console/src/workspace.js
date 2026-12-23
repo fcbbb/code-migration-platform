@@ -11,7 +11,7 @@ export function sessionWorkspace(registry, sessionId) {
   const system = canonical(process.env.COMPONENT_DSH_METHOD_ROOT || new URL('../../../../', import.meta.url).pathname);
   const home = canonical(process.env.COMPONENT_WORKSPACES_ROOT || join(system, '..', 'workspaces'));
   const contains = (parent, path) => parent === path || path.startsWith(parent.endsWith(sep) ? parent : parent + sep);
-  if (contains(root, system) || contains(system, root) || contains(root, home)) {
+  if (contains(root, system) || contains(system, root) || contains(root, home) || contains(join(home, '_shared'), root)) {
     throw new Error('请打开独立的项目工作区，不要打开系统仓库或工作区集合');
   }
   return root;
@@ -61,7 +61,17 @@ export function publishedLibrary(root, kind, name) {
   return existsSync(localPath(path, 'manifest.json')) ? path : null;
 }
 
+export function sharedRoot() {
+  const system = process.env.COMPONENT_DSH_METHOD_ROOT || new URL('../../../../', import.meta.url).pathname;
+  return localPath(resolve(process.env.COMPONENT_WORKSPACES_ROOT || join(system, '..', 'workspaces')), '_shared');
+}
+
 export function inspectWorkspace(root) {
+  const shared = sharedRoot();
+  const sharedLibraries = Object.fromEntries(['general', 'migration'].map(kind => [kind,
+    folders(shared, 'libraries', kind).filter(name =>
+      existsSync(localPath(shared, 'libraries', kind, name, 'current.json')) && publishedLibrary(shared, kind, name)),
+  ]));
   const { direct, children } = projectLayout(root);
   const publishedProjects = folders(root, 'libraries', 'general').filter(name => publishedLibrary(root, 'general', name));
   const legacy = folders(root, '.agent', 'tasks').filter(id => {
@@ -92,7 +102,7 @@ export function inspectWorkspace(root) {
         runs: [...new Set([...tasks, ...runs])].map(task => ({ task, versions: folders(root, 'reports', 'migrations', scenario, task) })),
       };
     }),
-    publishedProjects, legacy,
+    publishedProjects, legacy, sharedLibraries,
     generalLibraries: [...publishedProjects, ...legacy],
     migrationLibraries: folders(root, 'libraries', 'migration').filter(name => publishedLibrary(root, 'migration', name)),
   };
@@ -106,14 +116,17 @@ function migrationBase(root, scenario) {
 export function migrationArgs(root, scenario, scanOnly, source) {
   const args = migrationBase(root, scenario);
   const info = inspectWorkspace(root).migrations.find(item => item.scenario === scenario);
-  if (!info) throw new Error('缺少迁移示例：可先直接执行 migration_run');
+  const missing = '缺少迁移示例：请用户提供 migrations/<场景>/examples/<示例>/before 和 after，或选择已有完整 history、已验证案例 corpus 的场景。停止抽取，不要改做普通抽取或执行项目迁移。';
+  if (!info) throw new Error(missing);
   const frozen = info.indexed && info.examples.length;
-  const pairs = info.pairedExamples.length;
+  const pairs = info.pairedExamples.length && info.pairedExamples.every(name =>
+    ['before', 'after'].every(role => lstatSync(localPath(root, 'migrations', scenario, 'examples', name, role),
+      { throwIfNoEntry: false })?.isDirectory()));
   if (!source && info.corpus.length) source = 'corpus';
   if (!source && pairs && frozen) throw new Error('同时存在 history 和 examples，请询问用户选择 source');
   source ||= pairs ? 'examples' : 'history';
   if (!(source === 'history' && frozen || source === 'examples' && pairs || source === 'corpus' && info.corpus.length)) {
-    throw new Error('缺少迁移示例：请提供 examples/<示例>/before 和 after 或完整 history，不能使用待迁移任务代替');
+    throw new Error(missing);
   }
   args.push(`--source=${source}`);
   if (scanOnly) args.push('--scan-only');
@@ -169,6 +182,35 @@ export function registerWorkspaceTools(ctx, methodRoot) {
   for (const tool of workspaceTools(workspace, submit, { background: true })) ctx.tools.register(tool);
 }
 
+// DSH also records plugin context as user/message. Only the human's own text
+// may steer a job, never model-supplied arguments or workspace contents.
+function userPrompt(exec) {
+  if (exec.userPrompt !== undefined) return exec.userPrompt;
+  const events = exec.agent?.session?.snapshotEvents?.();
+  if (!events) return undefined;
+  const message = events.findLast(e => e.type === 'user/message' && e.data.source?.kind === 'user');
+  return message?.data.content.filter(block => block.type === 'text').map(block => block.text).join(' ') ?? '';
+}
+
+function checkIntent(exec, tool) {
+  const prompt = userPrompt(exec)?.trim().toLowerCase();
+  if (prompt === undefined) return; // Direct programmatic calls without a chat session.
+  const extraction = /提取|抽取|萃取|提炼|extract/.test(prompt);
+  const component = /组件|component/.test(prompt);
+  const migration = /迁移|migrat/.test(prompt);
+  const general = /普通|通用|general|component_extract/.test(prompt);
+  if ((component && (extraction || /扫描|scan/.test(prompt))) || /^(?:迁移|普通|通用)(?:共性|公共)?组件[。！! ]*$/.test(prompt)) {
+    if (migration === general) throw new Error('请在回复中询问用户要提取普通源码组件还是迁移共性组件，等待下一条用户消息，不要先执行任务。');
+    const expected = migration ? 'migration_extract' : 'component_extract';
+    if (tool !== expected) throw new Error(`用户要求提取组件，只能使用 ${expected}，不能改做其他任务。`);
+  }
+  if (tool === 'migration_run') {
+    const direct = /迁移(?!前|后|案例|示例|对照|场景|(?:共性|公共)?组件)|\bmigrate\b|\b(?:run|start|perform) (?:a |the )?migration\b|migration_run/.test(prompt);
+    const declined = /(?:不要|禁止|无需|不做|不执行|不想|别).{0,6}迁移|是什么|做什么|干啥|解释|what (?:is|does)/.test(prompt);
+    if (extraction || !direct || declined) throw new Error('只有用户明确要求执行项目迁移时才能运行。缺少案例时请停止并询问用户。');
+  }
+}
+
 // Both surfaces validate the same arguments and resolve projects and versions identically.
 export function workspaceTools(workspace, submit, { background = false } = {}) {
   const jobHint = background ? '用 job_output 查看进度和结果。' : '';
@@ -176,7 +218,7 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
   const output = { schema: { type: 'object', additionalProperties: false, properties: { result: { type: 'string', required: true } } },
     render: (_, value) => [{ type: 'text', text: value.result }] };
   tools.push(defineTool({
-    name: 'component_workspace_inspect', description: '列出当前 DSH 工作区的源码项目、迁移示例、待迁移任务、普通组件库和迁移库。',
+    name: 'component_workspace_inspect', description: '列出当前工作区的源码、迁移案例、任务、私有库及共享库 sharedLibraries。迁移优先使用本地库。',
     parameters: {}, output,
     async execute(_, exec) {
       return { result: JSON.stringify(inspectWorkspace(workspace(exec))) };
@@ -184,13 +226,14 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
   }));
   tools.push(defineTool({
     name: 'component_extract',
-    description: '用户要求“对工作仓库提取共性组件”“提取当前仓库公共组件”或普通组件抽取时调用此工具，默认审核、验证并发布。当前仓库或唯一项目省略 project 或传空字符串；多项目未指定目标时先用 component_workspace_inspect 并询问用户。除非用户明确限定语言，否则省略 languages 或传 []，由后端自动发现所有支持的源码语言（python、cpp、java），不要猜测。scan_only=true 只扫描候选，不调用模型。' + jobHint,
+    description: '仅从源码提取普通组件，默认审核、验证并发布。用户只说“提取共性组件/公共组件”时在回复中询问普通还是迁移，等待用户消息；提取迁移共性组件只用 migration_extract，不要先试此工具。当前仓库或唯一项目省略 project 或传空字符串；多项目未指定目标时先用 component_workspace_inspect 并询问用户。除非用户明确限定语言，否则省略 languages 或传 []，由后端自动发现所有支持的源码语言（python、cpp、java），不要猜测。scan_only=true 只扫描候选，不调用模型。' + jobHint,
     parameters: {
       project: { type: 'string' },
       languages: { type: 'array', items: { type: 'string', enum: ['python', 'cpp', 'java'] } },
       scan_only: { type: 'boolean' },
     }, output,
     async execute({ project, languages, scan_only }, exec) {
+      checkIntent(exec, 'component_extract');
       const root = workspace(exec);
       // Some providers fill optional tool arguments with empty strings and arrays.
       const target = projectName(root, project?.trim() === '' ? undefined : project);
@@ -203,9 +246,10 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
     },
   }));
   tools.push(defineTool({
-    name: 'migration_extract', description: '从已验证迁移案例 corpus（优先）、用户 examples 或冻结 history 抽取、审核并发布迁移组件。scan_only 只扫描。首次迁移无需先抽取。',
+    name: 'migration_extract', description: '提取迁移共性组件只用此工具。先用 component_workspace_inspect 确认场景。从已验证案例 corpus（优先）、迁移前后对照 examples 或冻结 history 抽取、审核并发布。缺少案例时停止并请用户补充，不能改做普通抽取或迁移项目。scan_only 只扫描。' + jobHint,
     parameters: { scenario: { type: 'string', required: true }, source: { type: 'string', enum: ['history', 'examples', 'corpus'] }, scan_only: { type: 'boolean' } }, output,
     async execute({ scenario, source, scan_only }, exec) {
+      checkIntent(exec, 'migration_extract');
       const root = workspace(exec);
       const args = migrationArgs(root, scenario, scan_only, source);
       return submit(exec, { root, args, info: { scenario }, scanOnly: scan_only,
@@ -216,12 +260,13 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
     tools.push(defineTool({
       name: validate ? 'migration_validate' : 'migration_run',
       description: validate ? '手动复验或补验。按 task 和 run_id 在新副本中沿用原执行环境验证，指定 image 改用 Docker，可指定测试命令 command；通过后自动收录案例。'
-        : '直接迁移当前仓库或 projects 下的项目。默认在宿主环境执行，仅用于可信项目。根据用户意图填写 scenario（如 cuda_to_musa）和 instructions。无需现有场景、案例、镜像配置或组件库。仅对已有 migrations 任务填写 task，否则省略 task，单项目也省略 project。仅复用当前工作区组件，自动验证并在通过后后台维护本工作区组件库，无需另调抽取工具。仅当用户要求不验证时设 skip_validation=true。mode 默认 auto，大仓库自动分批；batch 强制分批，direct 单次执行。分批由后端管理，无需提供运行 ID。' + jobHint,
+        : '仅在用户明确要求执行项目迁移时调用。实际修改源码副本并默认在宿主环境运行验证，仅用于可信项目。不是抽取工具，禁止为补齐案例自动调用。可直接迁移当前仓库或 projects 下的项目。根据用户意图填写 scenario（如 cuda_to_musa）和 instructions。无需现有场景、案例、镜像配置或组件库。仅对已有 migrations 任务填写 task，否则省略 task，单项目也省略 project。优先使用本地迁移库，没有时复用同场景共享库，自动验证并在通过后后台维护本工作区组件库，无需另调抽取工具。仅当用户要求不验证时设 skip_validation=true。mode 默认 auto，大仓库自动分批；batch 强制分批，direct 单次执行。分批由后端管理，无需提供运行 ID。' + jobHint,
       parameters: { scenario: { type: 'string', required: true }, task: validate ? { type: 'string', required: true } : { type: 'string' },
         ...(validate ? { run_id: { type: 'string', required: true }, image: { type: 'string' }, command: { type: 'string' } }
           : { project: { type: 'string' }, instructions: { type: 'string' }, skip_validation: { type: 'boolean' },
               mode: { type: 'string' } }) }, output,
       async execute({ scenario, task, project, instructions, skip_validation, mode, run_id, image, command }, exec) {
+        checkIntent(exec, validate ? 'migration_validate' : 'migration_run');
         const root = workspace(exec);
         const args = migrationBase(root, scenario);
         if (validate) {

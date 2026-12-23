@@ -370,7 +370,8 @@ def verify_library(destination: Path, *, history_root: Path | None = None) -> di
     if history_root is not None:
         corpus = load_corpus(history_root)
         examples = {example.task_id: example for example in corpus.examples}
-    held_out = _held_out(corpus)
+    held_out = (_held_out(corpus) if corpus is not None else
+                {str(project).lower() for project in lock.get("policy", {}).get("held_out_projects", [])})
 
     findings: list[str] = []
     example_component: dict[str, str] = {}

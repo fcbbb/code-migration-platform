@@ -145,3 +145,8 @@ test("host migration runs with controller environment, bounded cwd and timeout",
   process.env.COMPONENT_DSH_SUBMISSION_MODE = "files";
   await assert.rejects(run("pwd"), /non-root migration controller/);
 });
+
+test('display GBK source output', () => {
+  const output = Buffer.from('2f2fd6d0cec4', 'hex');
+  assert.equal(canonicalResult({ exitCode: 0, output, durationMs: 1 }).output, '//中文');
+});

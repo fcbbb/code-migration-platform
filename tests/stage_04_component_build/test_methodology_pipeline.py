@@ -429,6 +429,7 @@ def test_full_chain_with_fake_agents(tmp_path: Path):
     assert publication["component_count"] == 1
     assert publication["components"][0]["bundle_id"] == "file-lifecycle-port"
     verified = verify_library(library, history_root=history)
+    assert verify_library(library) == verified  # shared copy without the original history
     assert verified["status"] == "ok"
     manifest = json.loads((library / "manifest.json").read_text())
     assert manifest["kind"] == "methodology"

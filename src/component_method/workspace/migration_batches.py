@@ -7,6 +7,7 @@ import shutil
 import sys
 from uuid import uuid4
 
+from component_method.source_text import decode_source
 from component_method.workflow.json_io import load_json, write_json
 from .libraries import regular_files
 
@@ -14,6 +15,30 @@ AUTO_THRESHOLD = 100
 BATCH_SIZE = 30
 SOURCE_SUFFIXES = set('.c .cc .cpp .cxx .h .hh .hpp .hxx .cu .cuh .mu .py .java .rs .go .js .jsx .ts .tsx .cmake .sh .gradle .kt .hip .cl .m .mm .inl .inc'.split())
 BUILD_FILES = {'CMakeLists.txt', 'Makefile', 'meson.build', 'pom.xml', 'package.json', 'Cargo.toml', 'pyproject.toml', 'go.mod'}
+
+
+def normalize_sources(root):
+    """Only transcode the editable copy. Checkpoints may restore raw before files."""
+    encodings = {}
+    for path in regular_files(root):
+        if path.suffix.lower() not in SOURCE_SUFFIXES and path.name not in BUILD_FILES:
+            continue
+        try:
+            text, encoding = decode_source(path.read_bytes())
+        except UnicodeDecodeError:
+            continue  # binary or unsupported source: leave bytes untouched
+        if encoding != 'utf-8':
+            path.write_bytes(text.encode('utf-8'))
+            encodings[path.relative_to(root).as_posix()] = encoding
+    return encodings
+
+
+def restore_encodings(root, encodings):
+    for path in regular_files(root):
+        encoding = encodings.get(path.relative_to(root).as_posix())
+        if encoding:
+            # Do not publish lossy replacements if a new character cannot round-trip.
+            path.write_bytes(path.read_bytes().decode('utf-8').encode(encoding))
 
 
 def plan_batches(root, mode):
@@ -83,6 +108,8 @@ def run_batches(run, library, spec, agent, *, resume, ignore):
                  'versions': {str(p.relative_to(run / 'before')): 'before' for p in regular_files(run / 'before')}}
         if resume:
             _restore(run, state['versions'])
+    if resume and spec.get('source_encodings'):
+        normalize_sources(source)
     previous = _inventory(source, ignore)
     for index in range(state['completed'], len(plan)):
         label = f'{index+1}/{len(plan)}'

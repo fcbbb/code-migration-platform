@@ -508,6 +508,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState("");
       const [loading, setLoading] = React.useState(true);
       const [query, setQuery] = React.useState("");
+      const [origin, setOrigin] = React.useState("");
       const [capability, setCapability] = React.useState("");
       const [selection, setSelection] = React.useState(null);
 
@@ -540,6 +541,7 @@ window.__ModuleLoader__.load({
       const filtered = React.useMemo(() => {
         const needle = query.trim().toLowerCase();
         return components.filter((row) => {
+          if (origin && row.taskId.startsWith("shared:") !== (origin === "shared")) return false;
           if (capability && String(row.capability || "") !== capability) return false;
           if (!needle) return true;
           const provenance = row.provenance || {};
@@ -560,7 +562,7 @@ window.__ModuleLoader__.load({
             .toLowerCase();
           return haystack.includes(needle);
         });
-      }, [components, query, capability]);
+      }, [components, query, capability, origin]);
 
       const grouped = React.useMemo(() => {
         const order = new Map((data?.tasks || []).map((task, index) => [task.taskId, index]));
@@ -645,6 +647,11 @@ window.__ModuleLoader__.load({
             placeholder: "搜索组件名称、适用场景、任务或能力…",
             onChange: (event) => setQuery(event.target.value),
           }),
+          h("select", { className: "cm-library__select", value: origin, "aria-label": "组件来源",
+              onChange: event => setOrigin(event.target.value) },
+            h("option", { value: "" }, "全部来源"),
+            h("option", { value: "local" }, "当前工作区"),
+            h("option", { value: "shared" }, "共享组件库")),
           h(
             "select",
             {

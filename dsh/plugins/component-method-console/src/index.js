@@ -11,7 +11,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { inspectWorkspace, publishedLibrary, localPath, registerWorkspaceTools, sessionWorkspace } from "./workspace.js";
+import { sharedRoot, inspectWorkspace, publishedLibrary, localPath, registerWorkspaceTools, sessionWorkspace } from "./workspace.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -25,7 +25,7 @@ import {
 import { join, resolve, sep } from "node:path";
 
 export const name = "component-method-console";
-export const inject = ["webServer", "connection", "workspaceRegistry", "tools", "jobs"];
+export const inject = ["webServer", "connection", "workspaceRegistry", "tools", "jobs", "fs"];
 
 const API_PREFIX = "/component-method/api";
 const ALLOWED_BLOCKS = new Set([
@@ -41,6 +41,7 @@ const ALLOWED_BLOCKS = new Set([
 const TASK_ID = /^[A-Za-z0-9_.@-]+$/;
 const MAX_BODY_BYTES = 64 * 1024;
 const LOG_TAIL_BYTES = 32 * 1024;
+const DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
 
 const jobs = new Map();
 const workspaceScope = new AsyncLocalStorage();
@@ -387,13 +388,16 @@ function allComponents() {
     });
   }
   if (info) {
-    for (const [kind, names] of [["general", info.publishedProjects], ["migration", info.migrationLibraries]]) {
-      for (const name of names) {
-        const taskId = `${kind}:${name}`;
-        const library = publishedLibrary(root, kind, name);
-        const components = componentRows(taskId, null, library);
-        groups.push({ taskId, count: components.length, published: true });
-        rows.push(...components);
+    const local = { general: info.publishedProjects, migration: info.migrationLibraries };
+    for (const [store, libraries, prefix] of [[root, local, ""], [sharedRoot(), info.sharedLibraries, "shared:"]]) {
+      for (const [kind, names] of Object.entries(libraries)) {
+        for (const name of names) {
+          const taskId = `${prefix}${kind}:${name}`;
+          const library = publishedLibrary(store, kind, name);
+          const components = componentRows(taskId, null, library);
+          groups.push({ taskId, count: components.length, published: true });
+          rows.push(...components);
+        }
       }
     }
   }
@@ -407,10 +411,10 @@ function allComponents() {
 
 function componentDetail(taskId, bundleId) {
   const root = workspaceScope.getStore();
-  const formal = root && /^(migration|general):(.+)$/.exec(taskId);
+  const formal = root && /^(shared:)?(migration|general):(.+)$/.exec(taskId);
   const directory = formal ? null : taskDirectory(taskId);
   const id = safeComponentId(bundleId);
-  const library = formal ? publishedLibrary(root, formal[1], formal[2]) : join(directory, "outputs", "full_library");
+  const library = formal ? publishedLibrary(formal[1] ? sharedRoot() : root, formal[2], formal[3]) : join(directory, "outputs", "full_library");
   if (!library) return null;
   const manifest = readJson(join(library, "manifest.json"));
   const publishedRecord = Array.isArray(manifest?.components)
@@ -718,7 +722,46 @@ function dispatch(req, res, pathname) {
   return sendJson(res, 404, { error: "not found" });
 }
 
+// Keep DSH's path resolution, sandbox and byte limits. Never retry a permission
+// error, and never feed a partially emitted UTF-8 stream into a second decoder.
+export function installSourceReader(fs) {
+  const { readText, streamText } = fs;
+  const limit = 8 * 1024 * 1024;
+  const isSource = target => /\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|cu|cuh|mu|muh|inl|inc|py|pyi|java|stub|sh|cmake|txt)$/i.test(target.displayPath);
+  fs.readText = async function(target, signal) {
+    try { return await readText.call(this, target, signal); }
+    catch (err) {
+      if (err.code !== 'FS_NOT_TEXT' || !isSource(target)) throw err;
+      const bytes = await this.readBytes(target, signal, limit);
+      if (bytes.includes(0)) throw err;
+      try { return new TextDecoder('gb18030', { fatal: true }).decode(bytes); }
+      catch { throw err; }
+    }
+  };
+  fs.streamText = async function(target, signal) {
+    if (isSource(target) && (await this.stat(target, signal))?.size <= limit) {
+      const text = await this.readText(target, signal);
+      return (async function* () { yield text; })();
+    }
+    return streamText.call(this, target, signal);
+  };
+  return () => Object.assign(fs, { readText, streamText });
+}
+
 export function apply(ctx) {
+  if (ctx.fs) ctx.effect(() => installSourceReader(ctx.fs));
+  // Keep the Web agent from inheriting a provider's small per-turn default.
+  // The migration and extraction tools can return substantial structured state,
+  // so use the same 32K floor as the headless pipeline.
+  if (typeof ctx.on === "function") {
+    ctx.on("agent/request", async (_, next) => {
+      const config = await next();
+      return {
+        ...config,
+        maxTokens: Math.max(config.maxTokens ?? 0, DEFAULT_MAX_OUTPUT_TOKENS),
+      };
+    });
+  }
   registerWorkspaceTools(ctx, methodRoot);
   ctx.effect(
     () =>

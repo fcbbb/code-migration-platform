@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from component_method.component_build.cache.review import observed_dependencies
 from component_method.agent_runtime.events import result_from_dsh_events
 
@@ -128,6 +130,31 @@ def test_dsh_final_text_without_validation_is_not_submission(tmp_path):
     assert result.completion_validated is False
     assert result.input_tokens is None
     assert result.output_tokens is None
+
+
+@pytest.mark.parametrize('marker', [True, False])
+@pytest.mark.parametrize('kind,expected', [
+    ('error', 'AgentProcessError'), ('blocked', 'AgentProcessError'),
+    ('aborted', 'StoppedByUser'), ('max-tokens', 'LimitsExceeded'),
+])
+def test_abnormal_final_cannot_be_recovered_as_file_submission(tmp_path, marker, kind, expected):
+    events = tmp_path / 'events.jsonl'
+    _write_jsonl(events, [
+        {'type': 'session', 'sessionId': 'fixture'},
+        {'type': 'final', 'sessionId': 'fixture', 'reason': {'kind': kind}, 'text': ''},
+    ])
+    validated = tmp_path / 'validated.json'
+    if marker:
+        validated.write_text(json.dumps({
+            'validated': True, 'transport': 'files', 'role': 'extraction',
+            'container_name': 'container', 'checker_exit_code': 0,
+        }))
+    result = result_from_dsh_events(
+        events, return_code=0, validated_submission_path=validated,
+        submission_mode='files', expected_role='extraction', expected_container='container',
+    )
+    assert result.status == expected
+    assert result.completion_validated is False
 
 
 def test_dsh_events_accept_mechanically_validated_patch_submission(tmp_path):

@@ -8,6 +8,7 @@ from component_method.agent_runtime.status import normalize_status
     [
         ("Submitted", 0, "Submitted"),
         ("Submitted", 1, "AgentProcessError"),
+        ("NoValidatedSubmission", 1, "AgentProcessError"),
         ("StepLimitExceeded", 1, "LimitsExceeded"),
         ("KeyboardInterrupt", 1, "StoppedByUser"),
         ("ContainerNotFound", 1, "TaskEnvironmentLost"),
