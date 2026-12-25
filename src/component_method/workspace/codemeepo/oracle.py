@@ -12,6 +12,7 @@ from component_method.languages.contracts import stable_digest
 from component_method.workflow.json_io import load_json
 
 from .. import WorkspaceContext, migration
+from . import review
 from .checks import observe
 from .controller import _check_inputs
 from .planning import inventory, prepare
@@ -131,6 +132,99 @@ def _golden(source, image, probe):
     return dict(probe, stdout=proc.stdout, stderr=proc.stderr)
 
 
+def _propose_scope(raw, config):
+    excluded = config.setdefault("exclude", {})
+    available = sorted(set(raw["imports"]) - excluded.keys())
+    result = review.ask(
+        "Scoper",
+        'Propose only exclusions explicitly authorized by the brief. Return {"exclude":{"path":"specific reason"}} or {"exclude":{}}. Do not remove difficult components.',
+        {"brief": config["brief"], "files": available},
+    )
+    proposed = result.get("exclude")
+    if (
+        not isinstance(proposed, dict)
+        or not set(proposed) <= set(available)
+        or not all(isinstance(v, str) and v.strip() for v in proposed.values())
+    ):
+        raise ValueError("范围建议必须有理由且只涉及已有模块")
+    for name, reason in proposed.items():
+        excluded[name] = "Scoper 建议，需人工审批：" + reason
+
+
+def _author(raw, config, contract):
+    # No target, test source, implementation, observations or command access.
+    functions = {
+        key: entry["signature"]
+        for key, entry in raw["symbols"].items()
+        if entry["kind"] == "FunctionDef"
+        and entry["path"] not in config.get("exclude", {})
+        and "." not in key.partition("::")[2]
+        and not key.partition("::")[2].startswith("_")
+    }
+    if not functions or not isinstance(contract, str) or not contract.strip():
+        raise ValueError("独立编写需公开同步函数和非空规格")
+    proposal = review.ask(
+        "Independent Oracle author",
+        'Using the supplied specification only, propose normal, boundary and error examples. JSON {"examples":[{"symbol":"module.py::function","args":[],"kwargs":{},"expected":["ok",value]}]}. Errors use ["error","ExceptionName","message"]. Use only listed IDs. Never output commands or code.',
+        {"contract": contract, "functions": functions},
+    )
+    items = proposal.get("examples")
+    if not isinstance(items, list) or not 1 <= len(items) <= 100:
+        raise ValueError("需要 1 至 100 个规格用例")
+    result = {}
+    seen = set()
+    for i, item in enumerate(items, 1):
+        if not isinstance(item, dict) or set(item) != {
+            "symbol",
+            "args",
+            "kwargs",
+            "expected",
+        }:
+            raise ValueError("仅允许结构化函数契约")
+        symbol, args, kwargs, expected = (
+            item["symbol"],
+            item["args"],
+            item["kwargs"],
+            item["expected"],
+        )
+        if (
+            symbol not in functions
+            or not isinstance(args, list)
+            or not isinstance(kwargs, dict)
+        ):
+            raise ValueError("规格函数或参数无效")
+        if not isinstance(expected, list) or not (
+            (len(expected) == 2 and expected[0] == "ok")
+            or (
+                len(expected) == 3
+                and expected[0] == "error"
+                and all(isinstance(v, str) for v in expected)
+            )
+        ):
+            raise ValueError("预期结果格式错误")
+        path, _, name = symbol.partition("::")
+        module = path[:-3].replace("/", ".").removesuffix(".__init__")
+        if not all(part.isidentifier() for part in module.split(".")):
+            raise ValueError("无法导入规格模块")
+        payload = json.dumps(
+            [module, name, args, kwargs], sort_keys=True, allow_nan=False
+        )
+        if payload in seen:
+            raise ValueError("规格输入重复")
+        seen.add(payload)
+        result[f"S{i:04d}"] = {
+            "argv": ["python3", "-c", DRIVER, payload],
+            "covers": [path],
+            "symbols": [symbol],
+            "stdout": json.dumps(
+                [expected, args, kwargs], sort_keys=True, allow_nan=False
+            )
+            + "\n",
+            "origin": "specification",
+        }
+    return result
+
+
 def build(ws, spec):
     if not os.getuid() or not os.getgid():
         raise RuntimeError("需使用非 root 用户及用户组")
@@ -148,6 +242,8 @@ def build(ws, spec):
         excluded = config.setdefault("exclude", {})
         for path in tests:
             excluded.setdefault(path, "源测试：保留供验证，不允许翻译")
+        if spec.get("suggest_scope") is True:
+            _propose_scope(raw, config)
         if tests:
             config.setdefault("unit", ["python3", "-m", "pytest", "-q", *tests])
         if "unit" not in config:
@@ -156,6 +252,11 @@ def build(ws, spec):
             if observe(source, image, config[layer]).returncode:
                 raise ValueError(f"源端 {layer} 未通过")
         cases = dict(spec.get("cases", {}))
+        if "contract" in spec:
+            authored = _author(raw, config, spec["contract"])
+            if cases.keys() & authored.keys():
+                raise ValueError("规格用例 ID 冲突")
+            cases.update(authored)
         if not config.get("smoke_tests"):
             config["smoke_tests"] = ["build-smoke"]
             if "build-smoke" in cases:
@@ -164,7 +265,7 @@ def build(ws, spec):
                 source, image, {"argv": config["build"], "origin": "build"}
             )
         queue = list(spec.get("probes", []))
-        if spec.get("discover", True):
+        if spec.get("discover", "contract" not in spec):
             queue.extend(probes(source, raw, excluded))
         if len(queue) > 100:
             raise ValueError("自动探针超过 100 个，请缩小范围或显式指定 probes")

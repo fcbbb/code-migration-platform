@@ -176,3 +176,7 @@ EXP=component_method.workspace.codemeepo.experience
 ## 跨模块骨架模式
 
 默认对源码副本做原地升级。若要从空业务逻辑重建，使用 `config.skeleton: true` 并提供独立的 `incremental_unit` 参数数组（例如仅导入目标模块的命令）。控制器在新目录生成所有范围内 Python 文件的接口骨架，保留显式导入、类、方法、函数和注解，函数体改成 `raise NotImplementedError()`。不修改原始快照。M0 先运行构建、增量测试和启动用例，失败才请求修复。后续 Translator 在 `/original` 只读查看源码，只能在 `/workspace` 编辑目标。未迁移部分仍是桩，因此增量命令应只检查已具备的接口，完整 `unit` 在回补、终验和复验执行。装饰器、默认参数或继承依赖运行期常量时可能需要 M0 修复；本模式适合小型 Python 模块，不自动保证框架初始化行为。
+
+## 无可靠测试：规格驱动的独立编写
+
+构建草稿时可以在 `spec.json` 顶层增加 `contract`（明确的输入输出、边界和异常规格），并可选 `suggest_scope: true`。这两个选项使用本地环境中的 `OPENAI_API_BASE`、`OPENAI_API_KEY` 和 `MODEL_NAME`，仅在已授权发送相关数据时启用。Scoper 接收文件名和迁移说明，只可提交已知模块及排除理由，需在批准草稿前检查 `config.exclude`。独立 Oracle 作者只接收规格和公开顶层同步函数签名，不接收目标实现、录制结果或已有测试。它只能返回 JSON 输入及期望结果；控制器固定调用驱动，不允许模型提交命令。适合无副作用的 JSON 函数；函数打印、参数变更或复杂类型请改用手工契约。指定 `contract` 默认关闭自动源行为录制，避免新旧行为冲突。源项目仍需要可执行的 `unit` 基线检查，显式规格的正确性由审批人把关。

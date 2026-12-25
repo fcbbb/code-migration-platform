@@ -61,3 +61,47 @@ def test_docker_trace(source):
     draft = oracle.build(*source)
     assert draft["cases"]["O0001"]["stdout"] == '[["ok", 49], [7], {}]\n'
     assert draft["cases"]["O0004"]["symbols"] == ["maths.py::square"]
+
+
+def test_independent_contract_and_auditable_scope(source, monkeypatch):
+    ws, spec = source
+    (ws.root / "projects/demo/obsolete.py").write_text("pass")
+    spec.update(contract="square maps n to n*n", suggest_scope=True)
+    calls = []
+
+    def respond(role, instructions, payload):
+        calls.append(role)
+        if role == "Scoper":
+            return {"exclude": {"obsolete.py": "explicitly obsolete"}}
+        assert set(payload) == {"contract", "functions"} and list(
+            payload["functions"]
+        ) == ["maths.py::square"]
+        return {
+            "examples": [
+                {
+                    "symbol": "maths.py::square",
+                    "args": [6],
+                    "kwargs": {},
+                    "expected": ["ok", 36],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(oracle.review, "ask", respond)
+    monkeypatch.setattr(oracle, "observe", lambda *a: ProcessResult(0, "", ""))
+    draft = oracle.build(ws, spec)
+    assert calls == ["Scoper", "Independent Oracle author"]
+    assert "obsolete.py" in draft["config"]["exclude"]
+    assert draft["cases"]["S0001"]["stdout"] == '[["ok", 36], [6], {}]\n'
+    assert len(draft["cases"]) == 2
+
+
+def test_contract_author_cannot_choose_commands(source, monkeypatch):
+    ws, spec = source
+    spec["contract"] = "square"
+    monkeypatch.setattr(
+        oracle.review, "ask", lambda *a: {"examples": [{"argv": ["true"]}]}
+    )
+    monkeypatch.setattr(oracle, "observe", lambda *a: ProcessResult(0, "", ""))
+    with pytest.raises(ValueError, match="结构化"):
+        oracle.build(ws, spec)
