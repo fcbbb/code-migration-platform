@@ -14,10 +14,11 @@ from .. import migration
 from ..corpus import digest, record_case
 from .checks import validate
 from .controller import run_auto
+from .experience import resolve
 from .planning import audit
 
 
-def _profile(ws, ref, scenario, project):
+def _profile(ws, ref, scenario, project, *, for_validation=False):
     if not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", ref):
         raise ValueError("需要有效的 CodeMeepo config_ref")
     path = ws.path(".agent", "codemeepo", ref + ".json")
@@ -32,6 +33,13 @@ def _profile(ws, ref, scenario, project):
             raise ValueError("Oracle 未锁定或审核摘要已变化")
     fingerprint = stable_digest(data)
     config = data["config"]
+    options = config.get("knowledge", {})
+    if "reviewed_rules" in options:
+        raise ValueError("请使用已审核的 experience_versions")
+    if "experience_versions" in options and not for_validation:
+        options["reviewed_rules"] = resolve(
+            ws, scenario, options.pop("experience_versions")
+        )
     for kind in ("general", "migration"):
         options = config.get("knowledge", {})
         key = kind + "_library"
@@ -214,7 +222,7 @@ def revalidate(ws, scenario, task, run_id, *, image, command):
         ) or not result.get("result"):
             raise ValueError("没有对应的已发布结果")
         config, cases, profile_hash, source_hash = _profile(
-            ws, spec["config_ref"], scenario, spec["project"]
+            ws, spec["config_ref"], scenario, spec["project"], for_validation=True
         )
         snapshot = load_json(run / "snapshot.json")
         scope = load_json(run / "codemeepo/scope.json")

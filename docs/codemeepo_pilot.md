@@ -160,3 +160,15 @@ ORACLE=component_method.workspace.codemeepo.oracle
 ## 可选的只读模型角色
 
 `config.semantic_review: true` 开启 Analyzer、Planner 和逐文件 Parity 审核，默认关闭。开启时会将范围内源文件、目标文件和规划材料发送到当前配置的兼容 Chat Completions 服务，请先确认授权、清除敏感内容、排除不适合发送的文件。服务须支持 JSON 对象响应。模型无工具、文件写权限和私有 Oracle 参数。Analyzer 解释静态结构，Planner 只补充实施建议，不能更改控制器决定的顺序、范围和测试。最终对每个结构匹配的 ID 要求明确结论和证据；部分实现或不确定项触发修复，缺少 ID 或无效响应阻断本轮，修正环境后可续跑。复验重新执行独立测试、结构检查，并校验同一快照的原语义证据，不重新调用模型。模型审核不是等价性证明；大模块可能超出模型上下文。
+
+## 审核与归档跨运行经验
+
+只适用于已发布、全量复验记录有效并存在候选的工作区任务。由操作者在本地检查 `review_candidates.json`、尝试报告和适用条件。命令只预览，第二次提交相同范围的审批摘要才写入；共享时两次都须显式加 `--shared`，会向所有共享工作区公开场景、调用名与修复层，请先确认授权。
+
+```bash
+EXP=component_method.workspace.codemeepo.experience
+.venv/bin/python -m "$EXP" --workspace "$WS" --run-id "$RUN"
+.venv/bin/python -m "$EXP" --workspace "$WS" --run-id "$RUN" --approve "$APPROVAL"
+```
+
+归档使用独立的 `.agent/codemeepo-experience/<场景>/<版本>.json`，不改变普通组件库和迁移库的激活指针。将返回的 `version`（共享版本含 `shared:` 前缀）放入**新配置** `config.knowledge.experience_versions` 数组。新任务按原 API 精确匹配，并优先使用当前运行的热规则；版本冲突、跨场景或摘要不一致时阻断。发布是经审批的不可变快照，后续发现问题需从新配置中撤下相应版本，不自动更新其他工作区。

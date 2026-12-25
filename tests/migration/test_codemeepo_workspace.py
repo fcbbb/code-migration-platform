@@ -244,3 +244,41 @@ def test_missing_verdict_requires_review(job, monkeypatch):
         },
     )
     assert migration.execute(ws, **args, resume_run_id=run.name)["status"] == "passed"
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_publish_and_reuse_verified_rules(job, monkeypatch, tmp_path, shared):
+    from component_method.workspace.codemeepo import experience
+
+    ws, profile, args = job
+    monkeypatch.setenv("COMPONENT_WORKSPACES_ROOT", str(tmp_path / "stores"))
+    path = ws.root / "projects/demo/main.py"
+    path.write_text("def legacy(): return 1\ndef modern(): return 2\nprint(legacy())\n")
+
+    def migrate(folder, image, steps, feedback):
+        if steps[0]["id"] == "M1":
+            (folder / "source/main.py").write_text(
+                path.read_text().replace("print(legacy())", "print(modern())")
+            )
+
+    monkeypatch.setattr(controller, "_translate", migrate)
+    result = migration.execute(ws, **args)
+    key = result["run_id"]
+    preview = experience.publish(ws, key, shared=shared)
+    assert "main.py" not in json.dumps(preview)
+    token = preview["approval"]
+    with pytest.raises(ValueError, match="共享目标"):
+        experience.publish(ws, key, approval=token, shared=not shared)
+    receipt = experience.publish(ws, key, approval=token, shared=shared)
+    assert experience.publish(ws, key, approval=token, shared=shared) == receipt
+    cfg = load_json(profile)
+    cfg["config"]["knowledge"]["experience_versions"] = [receipt["version"]]
+    write_json(profile.with_name("second.json"), cfg)
+    new = migration.execute(ws, **(args | {"config_ref": "second"}))
+    run = ws.tasks / new["run_id"]
+    state = load_json(run / "codemeepo/state.json")
+    hits = load_json(run / state["history"][1]["folder"] / "retrieval.json")
+    assert hits[0]["kind"] == "reviewed" and hits[0]["new"] == "modern"
+    (ws.root / result["result"] / "main.py").write_text("pass")
+    with pytest.raises(ValueError, match="交付证据"):
+        experience.publish(ws, key, shared=shared)

@@ -74,6 +74,7 @@ def _anchors(data, units):
 def prepare_knowledge(config, scope, plan, run):
     if not isinstance(config, dict) or set(config) - {
         "retrieval_top_k",
+        "reviewed_rules",
         "approved_migration",
         "general_library",
         "migration_library",
@@ -120,6 +121,7 @@ def prepare_knowledge(config, scope, plan, run):
         )
     return {
         "versions": versions,
+        "reviewed_rules": config.get("reviewed_rules", []),
         "references": refs,
         "unbound": rejected,
         "history": history,
@@ -166,6 +168,10 @@ def retrieve(source, selected, feedback, knowledge, hot):
                     },
                 )
             )
+    for rule in knowledge.get("reviewed_rules", []):
+        if rule["old"] in calls and not any(item["old"] == rule["old"] for item in hot):
+            priority = 2 if layer and rule["repair_layer"] == layer else 3
+            ranked.append((priority, rule["old"], dict(rule, kind="reviewed")))
     for key, card in knowledge["references"].items():
         symbols = [s for s in card["symbols"] if s.partition("::")[0] in paths]
         if symbols:
@@ -177,7 +183,7 @@ def retrieve(source, selected, feedback, knowledge, hot):
         )
         score = len(tokens & words)
         if score:
-            ranked.append((3, -score, dict(card, kind="history")))
+            ranked.append((4, -score, dict(card, kind="history")))
     ranked.sort(key=lambda row: (row[0], row[1], row[2].get("bundle_id", "")))
     return [row[2] for row in ranked[: knowledge["top_k"]]]
 
