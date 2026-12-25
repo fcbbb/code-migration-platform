@@ -247,6 +247,8 @@ PYTHONPATH=src .venv/bin/python -m component_method.workspace.shared import ../w
 
 ### 迁移任务和复验
 
+**CodeMeepo（可选）**：按 [DSH 配置和使用示例](docs/codemeepo_pilot.md#dsh-web-和终端) 登记 Python 项目的迁移目标与独立 Oracle 后，可在 Web 对话中明确要求 CodeMeepo 迁移，或在终端使用 `/codemeepo run 场景 项目 配置名`。该模式固定使用 Docker，全量验证和结构审计均通过后才发布，不自动启动组件库维护。下述默认宿主策略仅适用于原有模式。
+
 `migration_run` 直接迁移当前仓库或 `projects/` 下的项目时，默认在运行 DSH Web 的环境中执行，不再启动单独的迁移容器。Web 本身若在容器中，宿主环境就是该容器。迁移在源码副本中执行，验证使用新的副本。项目根目录已有 `.venv/bin/python` 时优先使用该虚拟环境，否则使用服务启动时的 `PATH`。请提前安装项目的运行和测试依赖；不会自动安装依赖或继承交互式 shell 的全部环境变量。
 
 **宿主模式仅用于可信仓库。** 请用非 root 用户和用户组运行服务。起始工作目录检查和环境变量过滤不构成沙箱，命令仍能访问该用户有权限的文件和网络。启动服务前设置 `COMPONENT_MIGRATION_BACKEND=docker` 可改用 Docker；仅设置 `COMPONENT_MIGRATION_IMAGE` 也会选用 Docker。显式指定 `COMPONENT_MIGRATION_BACKEND=host` 可让直接迁移使用宿主模式。

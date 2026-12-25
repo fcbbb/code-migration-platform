@@ -105,3 +105,21 @@ test('denial, unknown tools and model errors leave the workspace untouched', asy
   assert.doesNotMatch(output, /test-key/);
   assert.deepEqual(readdirSync(join(home, 'default')), []);
 });
+
+
+test('CodeMeepo terminal supports local status, offline validation and confirmed migration commands', async t => {
+  const home = workspace(t);
+  const id = 'a'.repeat(32);
+  const root = join(home,'other');
+  mkdirSync(join(root,'.agent/tasks',id),{recursive:true});
+  mkdirSync(join(root,'.agent/codemeepo'),{recursive:true});
+  writeFileSync(join(root,'.agent/tasks',id,'status.json'),JSON.stringify({mode:'codemeepo',run_id:id,milestone:'M2',cases:'private-oracle'}));
+  writeFileSync(join(root,'.agent/codemeepo/upgrade.json'),'{"cases":"private-oracle"}');
+  const output = await chat(home,['/workspace other',`/codemeepo status ${id}`,`/codemeepo validate upgrade demo ${id}`,'n',
+    '/codemeepo run upgrade demo upgrade','http://127.0.0.1:1','mock','test-key','n','/exit']);
+  assert.match(output,/M2/);
+  assert.match(output,/--validate-run=/);
+  assert.match(output,/--mode=codemeepo/);
+  assert.match(output,/--config-ref=upgrade/);
+  assert.doesNotMatch(output,/private-oracle|test-key/);
+});

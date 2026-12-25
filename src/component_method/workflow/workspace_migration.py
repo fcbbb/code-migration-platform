@@ -92,7 +92,8 @@ def main() -> int:
     parser.add_argument('--image')
     parser.add_argument('--command')
     parser.add_argument('--version')
-    parser.add_argument('--mode', choices=('auto', 'direct', 'batch'), default='auto')
+    parser.add_argument('--mode', choices=('auto', 'direct', 'batch', 'codemeepo'), default='auto')
+    parser.add_argument('--config-ref')
     parser.add_argument('--resume-run')
     parser.add_argument('--validate-run')
     args = parser.parse_args()
@@ -101,6 +102,10 @@ def main() -> int:
         args.task = args.task or ws.project(args.project).name
     if args.validate_run and not args.task:
         parser.error('--validate-run requires --task')
+    if args.mode == 'codemeepo' and (args.command or args.image):
+        parser.error('CodeMeepo uses the configured validation commands and image')
+    if (args.mode == 'codemeepo' or args.config_ref) and (not args.project or args.maintain or args.validate_run or args.scan_only):
+        parser.error('CodeMeepo requires a project migration')
     if args.maintain:
         result = maintenance(ws, args.scenario, args.maintain)
     elif args.task:
@@ -111,8 +116,8 @@ def main() -> int:
         else:
             result = execute(ws, args.scenario, args.task, args.version,
                              project=args.project, instructions=args.instructions, skip_validation=args.skip_validation,
-                             mode=args.mode, resume_run_id=args.resume_run)
-        if result.get('case_id'):
+                             mode=args.mode, resume_run_id=args.resume_run, config_ref=args.config_ref)
+        if result.get('case_id') and result.get('mode') != 'codemeepo':
             try:
                 result['maintenance'] = enqueue(ws, args.scenario, result['case_id'])
             except Exception as exc:

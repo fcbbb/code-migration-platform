@@ -82,7 +82,12 @@ export function inspectWorkspace(root) {
     try { return !publishedProjects.includes(JSON.parse(readFileSync(summary, 'utf8')).project); }
     catch { return true; }
   });
+  const profiles = localPath(root, '.agent', 'codemeepo');
+  const codemeepoConfigs = existsSync(profiles) ? readdirSync(profiles, { withFileTypes: true })
+    .filter(entry => entry.isFile() && /^[A-Za-z0-9_-]{1,64}\.json$/.test(entry.name))
+    .map(entry => entry.name.slice(0, -5)).sort() : [];
   return {
+    codemeepoConfigs,
     currentProject: direct ? basename(root) : null,
     projects: direct ? [basename(root), ...children] : children,
     migrations: [...new Set([
@@ -106,6 +111,29 @@ export function inspectWorkspace(root) {
     generalLibraries: [...publishedProjects, ...legacy],
     migrationLibraries: folders(root, 'libraries', 'migration').filter(name => publishedLibrary(root, 'migration', name)),
   };
+}
+
+function meepoStatus(root, run_id) {
+  const path = localPath(root, '.agent', 'tasks', run_id, 'status.json');
+  if (!existsSync(path)) throw new Error('未找到 CodeMeepo 运行');
+  const status = JSON.parse(readFileSync(path, 'utf8'));
+  if (status.mode !== 'codemeepo' || status.run_id !== run_id) throw new Error('不是 CodeMeepo 运行');
+  const keys = ['scenario', 'task', 'project', 'config_ref', 'run_id', 'status', 'phase', 'milestone', 'attempt',
+    'milestones', 'attempts', 'deferred', 'skipped', 'hits', 'hot_rules', 'parity_round', 'gaps', 'parity_complete', 'reason', 'result', 'latest_check'];
+  return Object.fromEntries(keys.filter(k => ['string', 'number', 'boolean'].includes(typeof status[k])).map(k => [k, status[k]]));
+}
+
+export function meepoRuns(root) {
+  const runs = [];
+  for (const id of folders(root, '.agent', 'tasks')) {
+    if (!/^[a-f0-9]{32}$/.test(id)) continue;
+    try {
+      const path = localPath(root, '.agent', 'tasks', id, 'status.json');
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat?.isFile()) runs.push({ ...meepoStatus(root, id), updated: stat.mtimeMs });
+    } catch { /* Other workflows or incomplete status files are not CodeMeepo runs. */ }
+  }
+  return runs.sort((a, b) => b.updated - a.updated).slice(0, 10);
 }
 
 function migrationBase(root, scenario) {
@@ -171,8 +199,7 @@ export function registerWorkspaceTools(ctx, methodRoot) {
   const workspace = exec => sessionWorkspace(ctx.workspaceRegistry, exec.agent.id);
   async function submit(exec, { root, args, label, info, scanOnly, validate }) {
     // Manual revalidation remains available offline without an extraction model.
-    const env = modelEnvironment(ctx, exec.agent, scanOnly);
-    const modelEnv = validate ? await env.catch(() => ({})) : await env;
+    const modelEnv = validate ? {} : await modelEnvironment(ctx, exec.agent, scanOnly);
     if (info.project) modelEnv.COMPONENT_JOB_PROGRESS = '1';
     const jobId = ctx.jobs.start({ kind: 'method-stage', owner: exec.agent.id, label,
       toolCall: { callId: exec.callId, rootCallId: exec.rootCallId }, outputLimitBytes: 16384,
@@ -218,7 +245,7 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
   const output = { schema: { type: 'object', additionalProperties: false, properties: { result: { type: 'string', required: true } } },
     render: (_, value) => [{ type: 'text', text: value.result }] };
   tools.push(defineTool({
-    name: 'component_workspace_inspect', description: '列出当前工作区的源码、迁移案例、任务、私有库及共享库 sharedLibraries。迁移优先使用本地库。',
+    name: 'component_workspace_inspect', description: '列出当前工作区的源码、CodeMeepo 配置名 codemeepoConfigs、迁移案例、任务、私有库及共享库 sharedLibraries。迁移优先使用本地库。',
     parameters: {}, output,
     async execute(_, exec) {
       return { result: JSON.stringify(inspectWorkspace(workspace(exec))) };
@@ -256,16 +283,24 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
         label: `${scan_only ? '校验' : '抽取'}迁移示例 ${scenario}` });
     },
   }));
+  tools.push(defineTool({
+    name: 'codemeepo_status', description: '只读查看本工作区 CodeMeepo 运行进度、审计和结果摘要，不执行迁移。',
+    parameters: { run_id: { type: 'string', required: true } }, output,
+    async execute({ run_id }, exec) {
+      if (!/^[a-f0-9]{32}$/.test(run_id)) throw new Error('无效运行 ID');
+      return { result: JSON.stringify(meepoStatus(workspace(exec), run_id)) };
+    },
+  }));
   for (const validate of [false, true]) {
     tools.push(defineTool({
       name: validate ? 'migration_validate' : 'migration_run',
-      description: validate ? '手动复验或补验。按 task 和 run_id 在新副本中沿用原执行环境验证，指定 image 改用 Docker，可指定测试命令 command；通过后自动收录案例。'
-        : '仅在用户明确要求执行项目迁移时调用。实际修改源码副本并默认在宿主环境运行验证，仅用于可信项目。不是抽取工具，禁止为补齐案例自动调用。可直接迁移当前仓库或 projects 下的项目。根据用户意图填写 scenario（如 cuda_to_musa）和 instructions。无需现有场景、案例、镜像配置或组件库。仅对已有 migrations 任务填写 task，否则省略 task，单项目也省略 project。优先使用本地迁移库，没有时复用同场景共享库，自动验证并在通过后后台维护本工作区组件库，无需另调抽取工具。仅当用户要求不验证时设 skip_validation=true。mode 默认 auto，大仓库自动分批；batch 强制分批，direct 单次执行。分批由后端管理，无需提供运行 ID。' + jobHint,
+      description: validate ? '手动复验或补验。按 task 和 run_id 在新副本中沿用原执行环境验证，指定 image 改用 Docker，可指定测试命令 command；通过后自动收录案例。CodeMeepo 只允许原配置全量复验，不传 image 或 command。'
+        : '仅在用户明确要求执行项目迁移时调用。实际修改源码副本并默认在宿主环境运行验证，仅用于可信项目。不是抽取工具，禁止为补齐案例自动调用。可直接迁移当前仓库或 projects 下的项目。根据用户意图填写 scenario（如 cuda_to_musa）和 instructions。无需现有场景、案例、镜像配置或组件库。仅对已有 migrations 任务填写 task，否则省略 task，单项目也省略 project。优先使用本地迁移库，没有时复用同场景共享库，自动验证并在通过后后台维护本工作区组件库，无需另调抽取工具。仅当用户要求不验证时设 skip_validation=true。mode 默认 auto，大仓库自动分批；batch 强制分批，direct 单次执行。用户明确要求 CodeMeepo 迁移时设 mode=codemeepo，必须提供已登记的 config_ref（用 component_workspace_inspect 列出，缺少时询问用户），仅 Python 项目，使用 Docker，不传 instructions 或 skip_validation，续跑传原 resume_run_id 和相同配置。' + jobHint,
       parameters: { scenario: { type: 'string', required: true }, task: validate ? { type: 'string', required: true } : { type: 'string' },
         ...(validate ? { run_id: { type: 'string', required: true }, image: { type: 'string' }, command: { type: 'string' } }
           : { project: { type: 'string' }, instructions: { type: 'string' }, skip_validation: { type: 'boolean' },
-              mode: { type: 'string' } }) }, output,
-      async execute({ scenario, task, project, instructions, skip_validation, mode, run_id, image, command }, exec) {
+              mode: { type: 'string' }, config_ref: { type: 'string' }, resume_run_id: { type: 'string' } }) }, output,
+      async execute({ scenario, task, project, instructions, skip_validation, mode, config_ref, resume_run_id, run_id, image, command }, exec) {
         checkIntent(exec, validate ? 'migration_validate' : 'migration_run');
         const root = workspace(exec);
         const args = migrationBase(root, scenario);
@@ -276,18 +311,34 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
           if (image) args.push(`--image=${image}`);
           if (command) args.push(`--command=${command}`);
         } else {
-          if (task && !project && folders(root, 'migrations', scenario, 'tasks').includes(task)) {
+          const meepo = mode === 'codemeepo';
+          const prompt = userPrompt(exec);
+          if (!meepo && /codemeepo/i.test(prompt || '')) throw new Error('请使用 CodeMeepo 模式，不要降级执行');
+          if (meepo) {
+            if (prompt !== undefined && !/codemeepo/i.test(prompt)) throw new Error('请明确要求 CodeMeepo 项目迁移');
+            if (!/^[A-Za-z0-9_-]{1,64}$/.test(config_ref || '') ||
+                !lstatSync(localPath(root, '.agent', 'codemeepo', `${config_ref}.json`), { throwIfNoEntry: false })?.isFile()) {
+              throw new Error('请选择已登记的 CodeMeepo config_ref');
+            }
+            if (skip_validation || instructions) throw new Error('CodeMeepo 不允许跳过验证或覆盖迁移指令');
+            args.push(`--config-ref=${config_ref}`);
+          } else if (config_ref) throw new Error('config_ref 仅用于 CodeMeepo');
+          if (resume_run_id) {
+            if (!['codemeepo', 'batch'].includes(mode) || !/^[a-f0-9]{32}$/.test(resume_run_id)) throw new Error('无效续跑模式或运行 ID');
+            args.push(`--resume-run=${resume_run_id}`);
+          }
+          if (!meepo && task && !project && folders(root, 'migrations', scenario, 'tasks').includes(task)) {
             localPath(root, 'migrations', scenario, 'tasks', task, 'source');
           } else {
             const target = projectName(root, project || undefined);
             task ||= target === '.' ? basename(root) : target;
             args.push(`--project=${target}`);
           }
-          if (mode && !['auto', 'direct', 'batch'].includes(mode)) throw new Error('无效迁移模式');
+          if (mode && !['auto', 'direct', 'batch', 'codemeepo'].includes(mode)) throw new Error('无效迁移模式');
           if (mode) args.push(`--mode=${mode}`);
           if (skip_validation) args.push('--skip-validation');
           if (instructions) args.push(`--instructions=${instructions}`);
-          const library = publishedLibrary(root, 'migration', scenario);
+          const library = !meepo && publishedLibrary(root, 'migration', scenario);
           if (library) {
             const version = library === localPath(root, 'libraries', 'migration', scenario) ? 'legacy' : basename(library);
             args.push(`--version=${version}`);
@@ -296,7 +347,7 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
         localPath(root, 'results', 'migrations', scenario, task);
         args.push(`--task=${task}`);
         return submit(exec, { root, args, info: { scenario, task }, validate,
-          label: `${validate ? '验证' : '迁移'} ${scenario}/${task}` });
+          label: `${validate ? '验证' : mode === 'codemeepo' ? 'CodeMeepo 迁移' : '迁移'} ${scenario}/${task}` });
       },
     }));
   }

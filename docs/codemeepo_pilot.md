@@ -1,6 +1,63 @@
 # CodeMeepo 最小闭环试用
 
-这是 [实施计划](codemeepo_migration_plan.md) 的内部 Python 入口，不是 `migration_run` 的新参数。`run_pilot` 执行固定计划，`run_auto` 为 Python 原地迁移生成计划并做结构审计。两者均依赖可信操作者提供的独立 CLI 黑盒用例和验证命令，均不发布或收录案例。
+[实施计划](codemeepo_migration_plan.md) 现提供 DSH `migration_run` 的显式 `codemeepo` 模式，以及两个内部 Python 入口。`run_pilot` 执行固定计划，`run_auto` 为 Python 原地迁移生成计划并做结构审计。两者均依赖可信操作者提供的独立 CLI 黑盒用例和验证命令，内部 Python 入口本身不发布或收录案例；DSH 工作区适配器负责交付。
+
+## DSH Web 和终端
+
+**使用前提**：使用已加载新版插件及 Python 代码的 DSH 服务。仅支持可信工作区、非 root 用户及用户组、本地 Docker、可供 Docker 挂载的工作区和临时目录。选择可用的 DSH 模型；实际迁移会将任务材料发给配置的模型提供商。请在本地由操作者准备配置，不要将预期输出、测试正文、凭据粘贴到聊天里。配置由工作区权限保护，不等同于对拥有本地文件访问权的用户保密。
+
+### 一次性配置
+
+示例工作区：`projects/demo/main.py` 初始为 `print('ready')`。新建 `.agent/codemeepo/square.json`，将下面的镜像占位符替换为本地 Python 工具链镜像完整 ID（`docker image inspect <镜像> --format '{{.Id}}'`）。配置名为去掉 `.json` 的文件名，仅允许 1–64 位英文字母、数字、下划线和短横线；单仓库工作区将 `project` 改成 `.`。`.agent` 不进入项目快照。
+
+```json
+{
+  "scenario": "upgrade",
+  "project": "demo",
+  "config": {
+    "image": "sha256:<64位镜像摘要>",
+    "brief": "无参数打印 ready，传入一个整数时打印其平方。",
+    "build": ["python3", "-m", "py_compile", "main.py"],
+    "unit": ["python3", "-c", "import main"],
+    "smoke_tests": ["start"],
+    "attempt_budget": 3,
+    "parity_budget": 2,
+    "knowledge": {}
+  },
+  "cases": {
+    "start": {"argv": ["python3", "main.py"], "stdout": "ready\n"},
+    "square": {"argv": ["python3", "main.py", "-5"], "stdout": "25\n", "covers": ["main.py"]}
+  }
+}
+```
+
+示例中 `unit` 只是导入检查，真实项目请改成单测命令。独立启动和行为用例由操作者提供，不是模型自动创建。多文件项目的每组依赖都需要门禁；用 `exclude` 明确排除不应迁移的测试文件。启用组件库时，**DSH 配置**只接受当前工作区相对版本路径 `libraries/general/<项目>/versions/<版本>` 和 `libraries/migration/<场景>/versions/<版本>`，不是后文内部 API 的绝对路径。
+
+### Web 会话
+
+1. 打开工作区会话，在“共性组件”页查看配置名。该页显示最近 10 次 CodeMeepo 运行，展开查看运行 ID、进度、对齐缺口与结果路径，点击刷新更新。启动操作在会话中执行，不是页面上的执行按钮。
+2. 发送“请用 CodeMeepo 迁移项目 demo，场景 upgrade，使用配置 square”。对应工具参数为 `{"scenario":"upgrade","project":"demo","mode":"codemeepo","config_ref":"square"}`。不传 `instructions`、`skip_validation` 或版本覆盖。后台 `job_output` 可查看作业输出；`jobId` 与日志中 32 位的 `run_id` 不同。
+3. 可要求“查询 CodeMeepo 运行 <run_id> 的状态”（`codemeepo_status`），中断后要求“继续 CodeMeepo 迁移项目 demo，场景 upgrade，配置 square，续跑 ID <run_id>”（`resume_run_id`）。复验请提供场景、任务名和运行 ID，使用 `migration_validate`，不指定 `image`、`command`。
+
+### 终端
+
+```text
+/inspect
+/codemeepo run upgrade demo square
+/codemeepo status <run_id>
+/codemeepo run upgrade demo square <run_id>
+/codemeepo validate upgrade demo <run_id>
+```
+
+这些是不同操作，不必顺序执行。项目和任务参数不含空格；项目为 `.` 时任务名默认为工作区目录名。运行和复验会请求确认，状态和复验不需要配置模型。终端同步等待运行结束，另一终端可查看同一工作区的进度。
+
+### 发布及恢复
+
+- 原项目不变。只有代码发生变化、全套验证和对齐审计通过且没有延期项，才将候选副本发布到 `results/migrations/<场景>/<任务>/<run_id>/`。在 `reports/migrations/<场景>/<任务>/<run_id>/` 查看 `run.json`、`parity.json` 和 `checks/`。详细证据保留在 `.agent/tasks/<run_id>/codemeepo/`。
+- 恢复使用原始快照和同一配置，支持已发布副本存在但记账未完成的恢复。终态失败不会重置预算；更换配置或重新开始需要新运行。已交付项目只能复验，复验不调用翻译模型，重新检查全部用例和结构，配置或结果变更会被拒绝。
+- 通过后只收录工作区本地验证案例，不自动发起后台模型抽取或更新共享库。复验失败的案例不再通过可用性检查。经验规则仍单独待审。
+
+## 内部 Python 入口
 
 ## 准备
 
@@ -85,4 +142,4 @@ config['knowledge'] = {
 
 ## 无模型回归
 
-在仓库根目录设置上述 `PILOT_TEST_IMAGE` 后执行 `.venv/bin/python -m pytest tests/migration`。不设置时跳过四项 Docker 集成测试。测试使用脚本化翻译响应，不需要模型凭据。
+在仓库根目录设置上述 `PILOT_TEST_IMAGE` 后执行 `.venv/bin/python -m pytest tests/migration`。不设置时跳过五项 Docker 集成测试。测试使用脚本化翻译响应，不需要模型凭据。

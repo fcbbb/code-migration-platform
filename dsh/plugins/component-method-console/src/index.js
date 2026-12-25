@@ -11,7 +11,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { sharedRoot, inspectWorkspace, publishedLibrary, localPath, registerWorkspaceTools, sessionWorkspace } from "./workspace.js";
+import { sharedRoot, meepoRuns, inspectWorkspace, publishedLibrary, localPath, registerWorkspaceTools, sessionWorkspace } from "./workspace.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -403,6 +403,8 @@ function allComponents() {
   }
   return {
     runRoot: runRoot(),
+    codemeepoConfigs: info?.codemeepoConfigs || [],
+    codemeepoRuns: root ? meepoRuns(root) : [],
     total: rows.length,
     tasks: groups,
     components: rows,

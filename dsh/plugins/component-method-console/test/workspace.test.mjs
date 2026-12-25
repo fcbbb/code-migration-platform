@@ -219,3 +219,38 @@ test('Web source reader decodes GBK and preserves binary and permission failures
   await assert.rejects(fs.readText(target), error);
   restore();
 });
+
+
+test('CodeMeepo Web scopes profiles and runs to this session and forwards only the profile name', async t => {
+  const { a, b, get, call, job } = setup(t, {
+    settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers: {
+      demo: { api: 'openai-completions', baseURL: 'https://example.test', apiKeyEnv: 'REF' },
+    } } }] }, credentials: { resolve: async () => ({ value: 'fixture' }) },
+  });
+  const model = { current: () => ({ provider: 'demo', model: 'mock' }) };
+  const id = 'c'.repeat(32);
+  for (const path of [join(a,'.agent/codemeepo'), join(a,'.agent/tasks', id), join(a,'projects/demo'), b]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(a,'.agent/codemeepo/upgrade.json'), '{"cases":"private-oracle"}');
+  writeFileSync(join(a,'.agent/tasks',id,'status.json'), JSON.stringify({ run_id:id, mode:'codemeepo', status:'running', milestone:'M2', cases:'private-oracle' }));
+  const page = (await get('a')).data;
+  assert.deepEqual(page.codemeepoConfigs,['upgrade']);
+  assert.equal(page.codemeepoRuns[0].milestone,'M2');
+  assert.deepEqual((await get('b')).data.codemeepoRuns, []);
+  assert.ok(!JSON.stringify(page).includes('private-oracle'));
+  assert.ok(!(await call('a','codemeepo_status',{run_id:id})).result.includes('private-oracle'));
+  await assert.rejects(call('b','codemeepo_status',{run_id:id}), /未找到/);
+  const args={scenario:'upgrade',mode:'codemeepo',project:'demo',config_ref:'upgrade',resume_run_id:id};
+  await assert.rejects(call('a','migration_run',{...args,config_ref:'../bad'},model), /config_ref/);
+  await assert.rejects(call('a','migration_run',{...args,skip_validation:true},model), /跳过验证/);
+  const probe=join(a,'print-args');
+  writeFileSync(probe, '#!/bin/sh\nprintf "%s\\n" "$@"\n', {mode:0o755});
+  const previous=process.env.COMPONENT_DSH_PYTHON_BIN;
+  t.after(()=>{ if (previous===undefined) delete process.env.COMPONENT_DSH_PYTHON_BIN; else process.env.COMPONENT_DSH_PYTHON_BIN=previous; });
+  process.env.COMPONENT_DSH_PYTHON_BIN=probe;
+  await call('a','migration_run',args,model);
+  let output='';
+  const result = await job().run({ append: text => { output += text; } }).done;
+  assert.equal(result.status,'completed');
+  for (const flag of ['--mode=codemeepo','--config-ref=upgrade',`--resume-run=${id}`]) assert.ok(output.split('\n').includes(flag));
+  assert.ok(!output.includes('private-oracle'));
+});

@@ -166,7 +166,14 @@ def _discover(source):
 
 
 def execute(ws, scenario, task, version=None, *, project=None, instructions=None, skip_validation=False,
-            mode='auto', resume_run_id=None):
+            mode='auto', resume_run_id=None, config_ref=None):
+    if mode == 'codemeepo':
+        from .codemeepo.workspace import execute as run_codemeepo
+        if skip_validation or version or instructions:
+            raise ValueError('CodeMeepo 仅使用指定配置，不允许跳过验证或覆盖指令和版本')
+        return run_codemeepo(ws, scenario, task, project=project, config_ref=config_ref, resume_run_id=resume_run_id)
+    if config_ref is not None:
+        raise ValueError('config_ref 仅用于 CodeMeepo')
     if mode not in ('auto', 'direct', 'batch'):
         raise ValueError('无效迁移模式')
     if resume_run_id is not None and not re.fullmatch('[a-f0-9]{32}', resume_run_id):
@@ -289,6 +296,9 @@ def validate(ws, scenario: str, task: str, run_id: str, *, image=None, command=N
         raise ValueError('无效运行 ID')
     parts = ('reports', 'migrations', scenario, task, run_id)
     spec = load_json(ws.path(*parts, 'run.json'))
+    if spec.get('mode') == 'codemeepo':
+        from .codemeepo.workspace import revalidate
+        return revalidate(ws, scenario, task, run_id, image=image, command=command)
     run = ws.path('.agent', 'tasks', run_id)
     check_id = uuid4().hex
     modern = 'result' in spec

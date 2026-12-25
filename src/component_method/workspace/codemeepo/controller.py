@@ -112,12 +112,12 @@ def run_pilot(run: Path, plan: dict, cases: dict, *, resume=False):
     return _run(run, plan, cases, resume, automatic=False)
 
 
-def run_auto(run: Path, config: dict, cases: dict, *, resume=False):
+def run_auto(run: Path, config: dict, cases: dict, *, resume=False, progress=None):
     """Plan an in-place Python migration with strict structural parity."""
-    return _run(run, config, cases, resume, automatic=True)
+    return _run(run, config, cases, resume, automatic=True, progress=progress)
 
 
-def _run(run, plan, cases, resume, automatic):
+def _run(run, plan, cases, resume, automatic, progress=None):
     if not os.getuid() or not os.getgid():
         raise RuntimeError("请使用非 root 用户和用户组")
     run = run.resolve(strict=True)
@@ -193,7 +193,22 @@ def _run(run, plan, cases, resume, automatic):
             if slot and digest(run / slot["snapshot"]) != slot["hashes"]:
                 raise ValueError("检查点内容已变化")
         while state["status"] == "running":
-            _advance(run, root, state, plan, cases, context, scope)
+            if progress:
+                phase = state["phase"]
+                progress(
+                    {
+                        "phase": phase,
+                        "milestone": plan["milestones"][state["index"]]["id"]
+                        if phase == "normal"
+                        else phase,
+                        "attempt": state["attempt"] + 1,
+                        "milestones": len(plan["milestones"]),
+                        "deferred": len(state["deferred"]),
+                        "parity_round": state["parity_round"],
+                        "hot_rules": len(state.get("hot", [])),
+                    }
+                )
+            _advance(run, root, state, plan, cases, context, scope, progress)
             if automatic and state["status"] in ("unchanged", "verified_candidate"):
                 _review(run, root, state, plan, scope)
             _save(root, state)
@@ -241,7 +256,7 @@ def _review(run, root, state, plan, scope):
     )
 
 
-def _advance(run, root, state, plan, cases, context, scope):
+def _advance(run, root, state, plan, cases, context, scope, progress):
     steps = plan["milestones"]
     phase = state["phase"]
     index = state["index"]
@@ -276,6 +291,15 @@ def _advance(run, root, state, plan, cases, context, scope):
                     source, selected, state["feedback"], context, state["hot"]
                 )
                 write_json(folder / "retrieval.json", hits)
+                if progress:
+                    progress(
+                        {
+                            "phase": "translate",
+                            "milestone": label,
+                            "hits": len(hits),
+                            "attempt": state["attempt"] + 1,
+                        }
+                    )
                 selected = [dict(selected[0], advisory=hits), *selected[1:]]
             _translate(folder, plan["image"], selected, state["feedback"])
         hashes = digest(source)
