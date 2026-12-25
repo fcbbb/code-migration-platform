@@ -13,6 +13,7 @@ from component_method.workflow.json_io import load_json, write_json
 from .. import WorkspaceContext
 from ..corpus import digest, verified
 from ..shared import shared_store
+from .checks import DIAGNOSTICS
 
 
 def _rules(data):
@@ -23,12 +24,15 @@ def _rules(data):
         if (
             not all(re.fullmatch(r"[a-zA-Z_]\w*(?:\.\w+)*", s) for s in (old, new))
             or old == new
+            or rule.get("diagnostic") not in (None, *DIAGNOSTICS)
             or layer not in (None, "oracle", "unit", "build")
         ):
             raise ValueError("无效经验规则")
         if old in rules and rules[old]["new"] != new:
             raise ValueError("经验版本存在冲突")
         rules[old] = {"old": old, "new": new, "repair_layer": layer}
+        if rule.get("diagnostic"):
+            rules[old]["diagnostic"] = rule["diagnostic"]
     if not rules:
         raise ValueError("无可发布规则")
     return [rules[k] for k in sorted(rules)]

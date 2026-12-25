@@ -284,3 +284,35 @@ def test_bound_example_pinned_for_resume(pilot, monkeypatch):
     )
     monkeypatch.setattr(cm.review, "ask", lambda *args: pytest.fail("regenerated plan"))
     assert cm.run_auto(*pilot, resume=True) == state
+
+
+def test_diagnostics_rank_repair_cards_without_leaking_trace(tmp_path, monkeypatch):
+    from component_method.languages.contracts import ProcessResult
+    from component_method.workspace.codemeepo import checks
+
+    results = iter(
+        [ProcessResult(0, "", ""), ProcessResult(1, "", "TypeError: private-assertion")]
+    )
+    monkeypatch.setattr(checks, "observe", lambda *a: next(results))
+    feedback = checks.validate(
+        tmp_path, {"image": "test", "build": ["build"], "unit": ["unit"]}, {}, []
+    )
+    assert feedback["diagnostic"] == "TypeError" and "private-assertion" not in str(
+        feedback
+    )
+    (tmp_path / "x.py").write_text("alpha(); beta()")
+    cards = [
+        {
+            "old": name,
+            "new": "new",
+            "milestone": "M1",
+            "repair_layer": "unit",
+            "diagnostic": tag,
+        }
+        for name, tag in [("alpha", "KeyError"), ("beta", "TypeError")]
+    ]
+    context = {"references": {}, "history": {}, "top_k": 1}
+    hits = knowledge.retrieve(
+        tmp_path, [{"id": "M2", "write_paths": ["x.py"]}], feedback, context, cards
+    )
+    assert hits[0]["old"] == "beta"

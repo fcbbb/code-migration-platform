@@ -28,12 +28,45 @@ def observe(source, image, argv):
         return result
 
 
+# Only fixed tags leave the validation boundary, never assertion text or values.
+DIAGNOSTICS = (
+    "SyntaxError",
+    "IndentationError",
+    "ModuleNotFoundError",
+    "ImportError",
+    "NameError",
+    "AttributeError",
+    "TypeError",
+    "ValueError",
+    "AssertionError",
+    "KeyError",
+    "IndexError",
+    "exit_mismatch",
+    "output_mismatch",
+    "command_failed",
+)
+
+
+def _diagnose(result, case=None):
+    if case is not None and result.returncode == case.get("exit", 0):
+        return "output_mismatch"
+    for tag in DIAGNOSTICS[:-3]:
+        if tag + ":" in result.stderr or tag + ":" in result.stdout:
+            return tag
+    return "exit_mismatch" if case is not None else "command_failed"
+
+
 def validate(source, plan, cases, gate):
     report = {"gate": gate, "executed": [], "failed": [], "passed": False}
     for layer in ("build", "unit"):
         result = observe(source, plan["image"], plan[layer])
         if result.returncode:
-            return dict(report, layer=layer, exit_code=result.returncode)
+            return dict(
+                report,
+                layer=layer,
+                exit_code=result.returncode,
+                diagnostic=_diagnose(result),
+            )
     for key in gate:
         case = cases[key]
         result = observe(source, plan["image"], case["argv"])
@@ -44,4 +77,5 @@ def validate(source, plan, cases, gate):
             case.get("stderr", ""),
         ):
             report["failed"].append(key)
+            report.setdefault("diagnostic", _diagnose(result, case))
     return dict(report, layer="oracle", passed=not report["failed"])

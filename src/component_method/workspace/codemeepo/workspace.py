@@ -143,6 +143,8 @@ def execute(ws, scenario, task, *, project, config_ref, resume_run_id=None):
                 resume=(root / "state.json").exists(),
                 progress=progress,
             )
+            for name in ("skips.json", "report.json"):
+                write_json(report / name, load_json(root / name))
             summary = {
                 "attempts": len(state["history"]),
                 "parity_round": state["parity_round"],

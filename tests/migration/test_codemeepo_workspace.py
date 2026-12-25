@@ -282,3 +282,17 @@ def test_publish_and_reuse_verified_rules(job, monkeypatch, tmp_path, shared):
     (ws.root / result["result"] / "main.py").write_text("pass")
     with pytest.raises(ValueError, match="交付证据"):
         experience.publish(ws, key, shared=shared)
+
+
+def test_total_budget_and_public_evidence(job):
+    ws, profile, args = job
+    data = load_json(profile)
+    data["config"]["total_attempt_budget"] = 1
+    write_json(profile, data)
+    result = migration.execute(ws, **args)
+    report = ws.root / "reports/migrations/upgrade/demo" / result["run_id"]
+    assert result["reason"] == "total_attempt_budget_exhausted"
+    assert len(load_json(report / "report.json")["attempts"]) == 1
+    assert load_json(report / "skips.json")["skipped"] == []
+    assert "stdout" not in (report / "report.json").read_text()
+    assert not (ws.root / "results").exists()

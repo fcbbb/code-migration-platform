@@ -157,6 +157,9 @@ def _run(run, plan, cases, resume, automatic, progress=None):
                 context["references"][key]["pattern"] = pattern
             identity.extend(["python-auto-v1", scope, plan])
         _check_inputs(plan, cases)
+        limit = plan.get("total_attempt_budget")
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ValueError("total_attempt_budget")
         inputs = json.dumps(identity, sort_keys=True).encode()
         fingerprint = hashlib.sha256(inputs).hexdigest()
         if resume:
@@ -217,6 +220,10 @@ def _run(run, plan, cases, resume, automatic, progress=None):
             if slot and digest(run / slot["snapshot"]) != slot["hashes"]:
                 raise ValueError("检查点内容已变化")
         while state["status"] == "running":
+            if limit and len(state["history"]) >= limit:
+                state.update(status="failed", reason="total_attempt_budget_exhausted")
+                _save(root, state)
+                break
             if progress:
                 phase = state["phase"]
                 progress(
@@ -240,7 +247,42 @@ def _run(run, plan, cases, resume, automatic, progress=None):
                 knowledge.project(root, state)
         if context:
             knowledge.project(root, state)
+        _reports(root, state, plan)
         return state
+
+
+def _reports(root, state, plan):
+    rows = [
+        {
+            "milestone": r["milestone"],
+            "attempt": r["attempt"],
+            "evidence": r["folder"],
+            "check": r["report"],
+        }
+        for r in state["history"]
+    ]
+    skipped = [plan["milestones"][i]["id"] for i in state["skipped"]]
+    write_json(
+        root / "skips.json",
+        {
+            "skipped": skipped,
+            "deferred": state["deferred"],
+            "retried": any(row["milestone"] == "retry" for row in rows),
+        },
+    )
+    write_json(
+        root / "report.json",
+        {
+            "status": state["status"],
+            "reason": state.get("reason"),
+            "inputs": state["inputs"],
+            "snapshot": state["snapshot"],
+            "skipped": skipped,
+            "deferred": state["deferred"],
+            "parity_round": state.get("parity_round", 0),
+            "attempts": rows,
+        },
+    )
 
 
 def _review(run, root, state, plan, scope):

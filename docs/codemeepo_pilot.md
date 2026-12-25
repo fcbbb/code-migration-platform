@@ -142,7 +142,7 @@ config['knowledge'] = {
 
 ## 无模型回归
 
-在仓库根目录设置上述 `PILOT_TEST_IMAGE` 后执行 `.venv/bin/python -m pytest tests/migration`。不设置时跳过五项 Docker 集成测试。测试使用脚本化翻译响应，不需要模型凭据。
+在仓库根目录设置上述 `PILOT_TEST_IMAGE` 后执行 `.venv/bin/python -m pytest tests/migration`。不设置时跳过要求本地镜像的 Docker 集成测试。测试使用脚本化翻译响应，不需要模型凭据。
 
 ## 独立 Oracle：先录制再批准
 
@@ -184,3 +184,7 @@ EXP=component_method.workspace.codemeepo.experience
 ## 调用图和参考范例
 
 `raw_inventory.json` 与 `call_graph.json` 记录词法调用点、行号和候选目标 ID，支持常见直接调用、导入别名和 `self`/`cls` 方法。动态派发、同名遮蔽和嵌套作用域可能造成遗漏或误判，调用图仅辅助分析，不决定验收结果。普通参考附源符号签名契约；开启语义角色且匹配普通库时，Reference author 基于这些契约生成 Python 使用范例，供 Planner 和 Translator 参考。范例随计划固定，续跑不重新生成，也不会作为测试执行。
+
+## 修复反馈和交付证据
+
+`config.total_attempt_budget` 可设为正整数，限制所有已判定尝试的总数，含 M0、修复、回补和终验，不是模型调用或计费上限。验证失败时只传固定异常类别或输出不符等标签，不传完整日志；同 API、同错误类别的修复卡优先。每次完成后工作区报告目录的 `report.json` 提供逐次门禁、失败 ID 和证据目录，`skips.json` 记录历史跳过和当前延期；`run.json` 才是发布和最近复验状态。`report.json` 中的候选状态不替代交付状态。

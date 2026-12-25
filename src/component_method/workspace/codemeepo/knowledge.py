@@ -156,10 +156,13 @@ def retrieve(source, selected, feedback, knowledge, hot):
     paths = {p for step in selected for p in step["write_paths"]}
     calls = {c for p in paths for c in _calls(source / p)}
     layer = (feedback or {}).get("layer")
+    diagnostic = (feedback or {}).get("diagnostic")
     ranked = []
     for rule in hot:
         if rule["old"] in calls:
             priority = 0 if layer and rule["repair_layer"] == layer else 1
+            if diagnostic and diagnostic == rule.get("diagnostic"):
+                priority = -1
             ranked.append(
                 (
                     priority,
@@ -169,12 +172,19 @@ def retrieve(source, selected, feedback, knowledge, hot):
                         "old": rule["old"],
                         "new": rule["new"],
                         "origin": rule["milestone"],
+                        **(
+                            {"diagnostic": rule["diagnostic"]}
+                            if rule.get("diagnostic")
+                            else {}
+                        ),
                     },
                 )
             )
     for rule in knowledge.get("reviewed_rules", []):
         if rule["old"] in calls and not any(item["old"] == rule["old"] for item in hot):
             priority = 2 if layer and rule["repair_layer"] == layer else 3
+            if diagnostic and diagnostic == rule.get("diagnostic"):
+                priority = 1
             ranked.append((priority, rule["old"], dict(rule, kind="reviewed")))
     for key, card in knowledge["references"].items():
         symbols = [s for s in card["symbols"] if s.partition("::")[0] in paths]
@@ -261,6 +271,7 @@ def learn(run, state, record, scope, phase, covered):
                 "sha256": hashes[path],
                 "milestone": record["milestone"],
                 "repair_layer": (state["feedback"] or {}).get("layer"),
+                "diagnostic": (state["feedback"] or {}).get("diagnostic"),
                 "evidence": record["folder"],
                 "attempt": record["attempt"],
             }

@@ -276,6 +276,7 @@ def prepare(raw, config, cases):
             "build",
             "unit",
             "attempt_budget",
+            "total_attempt_budget",
             "skip_on_give_up",
             "final_repair_budget",
         )
