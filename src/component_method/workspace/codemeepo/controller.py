@@ -13,7 +13,7 @@ from component_method.workflow.json_io import load_json, write_json
 
 from .. import migration
 from ..corpus import digest
-from . import knowledge
+from . import knowledge, review
 from .checks import validate
 from .planning import audit, inventory, prepare
 
@@ -141,6 +141,17 @@ def _run(run, plan, cases, resume, automatic, progress=None):
                     config["knowledge"], scope, plan, run
                 )
                 identity.append(context)
+            notes = ""
+            if type(config.get("semantic_review", False)) is not bool:
+                raise ValueError("semantic_review 必须为布尔值")
+            if config.get("semantic_review"):
+                plan["semantic_review"] = True
+                if resume:
+                    plan = load_json(root / "plan.json")
+                else:
+                    if (root / "state.json").exists():
+                        raise FileExistsError("已有运行，请显式续跑")
+                    notes = review.design(raw, scope, plan, context)
             identity.extend(["python-auto-v1", scope, plan])
         _check_inputs(plan, cases)
         inputs = json.dumps(identity, sort_keys=True).encode()
@@ -179,6 +190,8 @@ def _run(run, plan, cases, resume, automatic, progress=None):
                     "仅解析显式导入；动态依赖需人工复核。",
                     "",
                 ]
+                if notes:
+                    lines.extend([notes, ""])
                 for step in plan["milestones"]:
                     lines.append(
                         f"- {step['id']}：{step['write_paths']}，前置：{step['depends_on']}"
@@ -223,6 +236,13 @@ def _review(run, root, state, plan, scope):
     report = audit(scope, run / state["snapshot"])
     if report["snapshot"] != state["hashes"]:
         raise ValueError("审计快照已变化")
+    if plan.get("semantic_review"):
+        review.semantic(
+            report, scope, run / "before", run / state["snapshot"], plan["brief"]
+        )
+        if state.get("hot"):
+            bad = {scope["units"][row["source_id"]]["path"] for row in report["gaps"]}
+            state["hot"] = [rule for rule in state["hot"] if rule["path"] not in bad]
     version = state["parity_round"]
     write_json(root / f"parity-{version}.json", report)
     write_json(root / "parity.json", report)

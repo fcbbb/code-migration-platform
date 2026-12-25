@@ -163,6 +163,7 @@ def execute(ws, scenario, task, *, project, config_ref, resume_run_id=None):
                 "before": digest(before),
                 "after": state["hashes"],
                 "scope": stable_digest(scope),
+                "parity": stable_digest(parity),
                 "image": config["image"],
             }
             write_json(run / "snapshot.json", snapshot)
@@ -224,6 +225,15 @@ def revalidate(ws, scenario, task, run_id, *, image, command):
             or digest(output) != snapshot["after"]
         ):
             raise ValueError("配置、范围或结果已变化，不能复验")
+        if config.get("semantic_review"):
+            evidence = load_json(report / "parity.json")
+            if (
+                stable_digest(evidence) != snapshot.get("parity")
+                or not evidence.get("complete")
+                or evidence.get("kind") != "structural+semantic"
+                or evidence.get("snapshot") != snapshot["after"]
+            ):
+                raise ValueError("缺少同一交付快照的语义审计证据")
         check_id = uuid4().hex
         copy = run / "checks" / check_id / "source"
         migration._copy(output, copy)

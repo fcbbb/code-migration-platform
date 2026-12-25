@@ -180,3 +180,67 @@ def test_docker_workspace_delivery(job, monkeypatch):
     (ws.root / result["result"] / "main.py").write_text("print(3)")
     with pytest.raises(ValueError, match="变化"):
         migration.validate(ws, "upgrade", "demo", result["run_id"])
+
+
+def test_semantic_patch_and_frozen_evidence(job, monkeypatch):
+    ws, profile, args = job
+    data = load_json(profile)
+    data["config"]["semantic_review"] = True
+    write_json(profile, data)
+    roles = []
+
+    def respond(role, instructions, payload):
+        assert "stdout" not in json.dumps(payload)
+        roles.append(role)
+        if role == "Analyzer":
+            return {"analysis": "module entry"}
+        if role == "Planner":
+            return {"M0": "keep startup", "M1": "print required value"}
+        return {
+            k: {
+                "status": "partial"
+                if "print(2)" in payload["target"]
+                else "implemented",
+                "evidence": "check entry behavior",
+            }
+            for k in payload["ids"]
+        }
+
+    def translate(folder, image, steps, feedback):
+        if steps[0]["id"] == "M1":
+            (folder / "source/main.py").write_text("print(2)")
+        if steps[0]["id"] == "P1":
+            (folder / "source/main.py").write_text("print(1+1)")
+
+    monkeypatch.setattr(controller.review, "ask", respond)
+    monkeypatch.setattr(controller, "_translate", translate)
+    result = migration.execute(ws, **args)
+    assert result["parity_round"] == 1 and result["status"] == "passed"
+    assert roles == ["Analyzer", "Planner", "Parity reviewer", "Parity reviewer"]
+    run_id = result["run_id"]
+    assert migration.validate(ws, "upgrade", "demo", run_id)["status"] == "passed"
+    assert len(roles) == 4
+    write_json(ws.root / "reports/migrations/upgrade/demo" / run_id / "parity.json", {})
+    with pytest.raises(ValueError, match="语义"):
+        migration.validate(ws, "upgrade", "demo", run_id)
+
+
+def test_missing_verdict_requires_review(job, monkeypatch):
+    ws, profile, args = job
+    data = load_json(profile)
+    data["config"]["semantic_review"] = True
+    write_json(profile, data)
+    answers = iter([{"analysis": "scope"}, {"M0": "start", "M1": "update"}, {}])
+    monkeypatch.setattr(controller.review, "ask", lambda *args: next(answers))
+    with pytest.raises(ValueError, match="逐一"):
+        migration.execute(ws, **args)
+    assert not (ws.root / "results").exists()
+    run = next(ws.tasks.iterdir())
+    monkeypatch.setattr(
+        controller.review,
+        "ask",
+        lambda *args: {
+            "main.py::": {"status": "implemented", "evidence": "entry verified"}
+        },
+    )
+    assert migration.execute(ws, **args, resume_run_id=run.name)["status"] == "passed"
