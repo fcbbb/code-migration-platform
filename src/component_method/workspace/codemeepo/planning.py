@@ -75,9 +75,74 @@ def _imports(tree, path):
                 yield ".".join([*base, alias.name])
 
 
+class _Calls(ast.NodeVisitor):
+    """Collect lexical edges, tagging unresolved calls instead of guessing types."""
+
+    def __init__(self, path):
+        self.path = path
+        self.stack = []
+        self.edges = []
+        self.aliases = {}
+
+    def visit_ImportFrom(self, node):
+        if node.module and not node.level:
+            for name in node.names:
+                self.aliases[name.asname or name.name] = f"{node.module}.{name.name}"
+
+    def visit_Import(self, node):
+        for alias in node.names:
+            if alias.asname:
+                self.aliases[alias.asname] = alias.name
+
+    def visit_FunctionDef(self, node):
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+    visit_ClassDef = visit_FunctionDef
+
+    def visit_Call(self, node):
+        expr = node.func
+        attrs = []
+        while isinstance(expr, ast.Attribute):
+            attrs.insert(0, expr.attr)
+            expr = expr.value
+        target = None
+        if isinstance(expr, ast.Name):
+            prefix = self.aliases.get(expr.id, expr.id)
+            if expr.id in ("self", "cls") and len(self.stack) > 1:
+                prefix = ".".join(self.stack[:-1])
+            target = ".".join([prefix, *attrs])
+        self.edges.append(
+            {
+                "caller": self.path + "::" + ".".join(self.stack),
+                "callee": target,
+                "line": node.lineno,
+            }
+        )
+        self.generic_visit(node)
+
+
+def _resolve_calls(symbols, edges):
+    names = {}
+    for key, item in symbols.items():
+        module = item["path"][:-3].replace("/", ".").removesuffix(".__init__")
+        names[module + "." + key.partition("::")[2]] = key
+    for edge in edges:
+        name = edge["callee"]
+        if name:
+            local = edge["caller"].partition("::")[0] + "::" + name
+            edge["target_id"] = local if local in symbols else names.get(name)
+        else:
+            edge["target_id"] = None
+    return edges
+
+
 def inventory(root):
     files = digest(root)
     symbols, imports, errors = {}, {}, {}
+    edges = []
     for path in files:
         if not path.endswith(".py"):
             continue
@@ -85,9 +150,18 @@ def inventory(root):
             tree = ast.parse((root / path).read_bytes(), filename=path)
             symbols.update(_symbols(tree, path))
             imports[path] = sorted(set(_imports(tree, path)))
+            calls = _Calls(path)
+            calls.visit(tree)
+            edges.extend(calls.edges)
         except (SyntaxError, ValueError, UnicodeError) as exc:
             errors[path] = str(exc)
-    return {"files": files, "symbols": symbols, "imports": imports, "errors": errors}
+    return {
+        "files": files,
+        "symbols": symbols,
+        "imports": imports,
+        "errors": errors,
+        "calls": _resolve_calls(symbols, edges),
+    }
 
 
 def _ordered_groups(imports):

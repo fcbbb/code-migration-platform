@@ -153,6 +153,8 @@ def _run(run, plan, cases, resume, automatic, progress=None):
                     if (root / "state.json").exists():
                         raise FileExistsError("已有运行，请显式续跑")
                     notes = review.design(raw, scope, plan, context)
+            for key, pattern in plan.get("reference_patterns", {}).items():
+                context["references"][key]["pattern"] = pattern
             identity.extend(["python-auto-v1", scope, plan])
         _check_inputs(plan, cases)
         inputs = json.dumps(identity, sort_keys=True).encode()
@@ -191,6 +193,7 @@ def _run(run, plan, cases, resume, automatic, progress=None):
                     state.update(hot=[], conflicts=[])
                     write_json(root / "common_refs.json", context)
                 write_json(root / "scope.json", scope)
+                write_json(root / "call_graph.json", raw["calls"])
                 write_json(root / "milestones.json", plan["milestones"])
                 lines = [
                     "# Python 静态依赖分析",

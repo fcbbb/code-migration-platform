@@ -180,3 +180,7 @@ EXP=component_method.workspace.codemeepo.experience
 ## 无可靠测试：规格驱动的独立编写
 
 构建草稿时可以在 `spec.json` 顶层增加 `contract`（明确的输入输出、边界和异常规格），并可选 `suggest_scope: true`。这两个选项使用本地环境中的 `OPENAI_API_BASE`、`OPENAI_API_KEY` 和 `MODEL_NAME`，仅在已授权发送相关数据时启用。Scoper 接收文件名和迁移说明，只可提交已知模块及排除理由，需在批准草稿前检查 `config.exclude`。独立 Oracle 作者只接收规格和公开顶层同步函数签名，不接收目标实现、录制结果或已有测试。它只能返回 JSON 输入及期望结果；控制器固定调用驱动，不允许模型提交命令。适合无副作用的 JSON 函数；函数打印、参数变更或复杂类型请改用手工契约。指定 `contract` 默认关闭自动源行为录制，避免新旧行为冲突。源项目仍需要可执行的 `unit` 基线检查，显式规格的正确性由审批人把关。
+
+## 调用图和参考范例
+
+`raw_inventory.json` 与 `call_graph.json` 记录词法调用点、行号和候选目标 ID，支持常见直接调用、导入别名和 `self`/`cls` 方法。动态派发、同名遮蔽和嵌套作用域可能造成遗漏或误判，调用图仅辅助分析，不决定验收结果。普通参考附源符号签名契约；开启语义角色且匹配普通库时，Reference author 基于这些契约生成 Python 使用范例，供 Planner 和 Translator 参考。范例随计划固定，续跑不重新生成，也不会作为测试执行。

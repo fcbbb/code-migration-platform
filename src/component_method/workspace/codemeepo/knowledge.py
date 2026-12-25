@@ -107,7 +107,11 @@ def prepare_knowledge(config, scope, plan, run):
                 ):
                     rejected.append(key)
                     continue
-                refs[key] = dict(card, symbols=symbols)
+                refs[key] = dict(
+                    card,
+                    symbols=symbols,
+                    contracts={k: scope["units"][k]["signature"] for k in symbols},
+                )
             elif key in approvals:
                 if approvals[key] != sha:
                     raise ValueError("审批与迁移组件版本不符")
@@ -175,7 +179,18 @@ def retrieve(source, selected, feedback, knowledge, hot):
     for key, card in knowledge["references"].items():
         symbols = [s for s in card["symbols"] if s.partition("::")[0] in paths]
         if symbols:
-            ranked.append((2, key, dict(card, kind="general", symbols=symbols[:8])))
+            ranked.append(
+                (
+                    2,
+                    key,
+                    dict(
+                        card,
+                        kind="general",
+                        symbols=symbols[:8],
+                        contracts={k: card["contracts"][k] for k in symbols[:8]},
+                    ),
+                )
+            )
     tokens = {part for call in calls for part in call.split(".") if len(part) > 2}
     for key, card in knowledge["history"].items():
         words = set(

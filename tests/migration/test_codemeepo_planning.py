@@ -144,3 +144,14 @@ def test_auto_with_real_oracle(project, monkeypatch):
     state = cm.run_auto(*project)
     assert state["status"] == "verified_candidate" and state["parity_round"] == 1
     assert state["history"][-1]["report"]["executed"] == ["A", "B", "C"]
+
+
+def test_static_call_graph(project):
+    run, _, _ = project
+    (run / "before/app.py").write_text(
+        "from lib import parse as convert\nclass Service:\n    def handle(self): return self.run()\n    def run(self): return convert(3)\n"
+    )
+    calls = inventory(run / "before")["calls"]
+    edges = {(e["caller"], e["target_id"]) for e in calls}
+    assert ("app.py::Service.handle", "app.py::Service.run") in edges
+    assert ("app.py::Service.run", "lib.py::parse") in edges

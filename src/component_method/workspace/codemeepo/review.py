@@ -39,6 +39,7 @@ def design(raw, scope, plan, context):
     structure = {
         "brief": plan["brief"],
         "symbols": sorted(scope["units"]),
+        "calls": [edge for edge in raw["calls"] if edge["caller"] in scope["units"]],
         "imports": {p: raw["imports"][p] for p in sorted(modules)},
     }
     analysis = ask(
@@ -47,6 +48,18 @@ def design(raw, scope, plan, context):
         structure,
     )
     notes = _text(analysis.get("analysis"))
+    if context and context["references"]:
+        refs = context["references"]
+        patterns = ask(
+            "Reference author",
+            "For every bundle ID propose a short Python usage example and contract consistent with the specified signatures. No restructuring or merging. Return a JSON object mapping bundle IDs to strings. Suggestions only.",
+            {"brief": plan["brief"], "references": refs},
+        )
+        if set(patterns) != set(refs):
+            raise ValueError("共性参考未逐项覆盖")
+        plan["reference_patterns"] = {
+            key: _text(value) for key, value in patterns.items()
+        }
     steps = plan["milestones"]
     hints = ask(
         "Planner",
@@ -54,6 +67,7 @@ def design(raw, scope, plan, context):
         {
             "brief": plan["brief"],
             "analysis": notes,
+            "patterns": plan.get("reference_patterns", {}),
             "steps": steps,
             "references": context["references"] if context else {},
         },

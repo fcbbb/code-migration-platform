@@ -256,3 +256,31 @@ def test_empty_libraries_and_unrelated_edits(pilot, monkeypatch):
     state = cm.run_auto(*pilot)
     assert [rule["milestone"] for rule in state["hot"]] == ["M2"]
     assert load_json(run / state["history"][2]["folder"] / "retrieval.json") == []
+
+
+def test_bound_example_pinned_for_resume(pilot, monkeypatch):
+    run, cfg, _ = pilot
+    cfg["semantic_review"] = True
+
+    def respond(role, instructions, payload):
+        if role == "Analyzer":
+            return {"analysis": "local modules"}
+        if role == "Reference author":
+            assert "a.py::parse" in payload["references"]["component-001"]["contracts"]
+            return {"component-001": "modern(x)"}
+        if role == "Planner":
+            return {s["id"]: "keep interface" for s in payload["steps"]}
+        return {
+            k: {"status": "implemented", "evidence": "calls updated"}
+            for k in payload["ids"]
+        }
+
+    monkeypatch.setattr(cm.review, "ask", respond)
+    monkeypatch.setattr(cm, "_translate", translate)
+    state = cm.run_auto(*pilot)
+    assert (
+        load_json(run / state["history"][1]["folder"] / "retrieval.json")[0]["pattern"]
+        == "modern(x)"
+    )
+    monkeypatch.setattr(cm.review, "ask", lambda *args: pytest.fail("regenerated plan"))
+    assert cm.run_auto(*pilot, resume=True) == state
