@@ -105,3 +105,57 @@ def test_contract_author_cannot_choose_commands(source, monkeypatch):
     monkeypatch.setattr(oracle, "observe", lambda *a: ProcessResult(0, "", ""))
     with pytest.raises(ValueError, match="结构化"):
         oracle.build(ws, spec)
+
+
+@pytest.mark.skipif(not os.getenv("PILOT_TEST_IMAGE"), reason="Docker image required")
+def test_approved_suite_to_delivery_and_offline_replay(source, monkeypatch):
+    from component_method.workspace import migration
+    from component_method.workspace.codemeepo import controller, experience
+
+    ws, spec = source
+    src = ws.root / "projects/demo/maths.py"
+    src.write_text(
+        "def _old(x): return x*x\ndef _new(x): return x**2\ndef square(n: int): return _old(n)\n"
+    )
+    spec["config"].update(
+        skeleton=True,
+        incremental_unit=["python3", "-c", "import maths"],
+        semantic_review=True,
+    )
+    draft = oracle.build(ws, spec)
+    oracle.freeze(ws, "demo", draft, stable_digest(draft))
+
+    def ask(role, instructions, payload):
+        assert "49" not in str(payload)
+        if role == "Analyzer":
+            return {"analysis": "simple function"}
+        if role == "Planner":
+            return {"M0": "import", "M1": "replace call"}
+        return {
+            key: {"status": "implemented", "evidence": "squares the input"}
+            for key in payload["ids"]
+        }
+
+    def translate(folder, image, steps, feedback):
+        assert "NotImplementedError" in (folder / "source/maths.py").read_text()
+        (folder / "source/maths.py").write_text(
+            src.read_text().replace("return _old(n)", "return _new(n)")
+        )
+
+    monkeypatch.setattr(controller.review, "ask", ask)
+    monkeypatch.setattr(controller, "_translate", translate)
+    result = migration.execute(
+        ws, "port", "demo", project="demo", config_ref="demo", mode="codemeepo"
+    )
+    assert result["status"] == "passed" and result["hot_rules"] == 1
+    key = result["run_id"]
+    assert (
+        "49"
+        not in (ws.tasks / key / "oracle_manifest.json")
+        .read_text()
+        .split('"tests"')[-1]
+    )
+    monkeypatch.setattr(controller.review, "ask", lambda *a: pytest.fail("offline"))
+    assert migration.validate(ws, "port", "demo", key)["status"] == "passed"
+    pack = experience.publish(ws, key)["preview"]
+    assert pack["rules"][0]["old"] == "_old" and pack["rules"][0]["new"] == "_new"

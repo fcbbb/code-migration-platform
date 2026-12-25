@@ -1,6 +1,12 @@
-# CodeMeepo 最小闭环试用
+# CodeMeepo 迁移使用手册
 
 [实施计划](codemeepo_migration_plan.md) 现提供 DSH `migration_run` 的显式 `codemeepo` 模式，以及两个内部 Python 入口。`run_pilot` 执行固定计划，`run_auto` 为 Python 原地迁移生成计划并做结构审计。两者均依赖可信操作者提供的独立 CLI 黑盒用例和验证命令，内部 Python 入口本身不发布或收录案例；DSH 工作区适配器负责交付。
+
+## 如何选择运行路径
+
+- **现有接口升级**：使用 `run_auto` 或 DSH 的显式 `codemeepo` 模式。默认保留业务代码，至少配置构建、单测及独立行为用例。
+- **对应架构图的重建路径**：先用已有抽取流程发布普通库。准备工作区外的规格，按 [独立 Oracle](#独立-oracle先录制再批准) 生成草稿；没有可靠测试时改用规格驱动分支。建议在生成草稿前确定 `config.skeleton`、`incremental_unit`、`semantic_review`、`knowledge` 和 `total_attempt_budget`。审查范围和预期后登记新配置，在 DSH 中启动。终验和审计通过后另行批准经验归档。
+- **边界**：本实现支持同路径、同限定名的 Python 迁移，不提供跨语言映射。默认不开启额外的模型分析；开启后须授权模型读取范围内源码。语义审计安排在全量验证后，追加修复后重复全量门禁与审计。经验仅自动提炼可由语法树验证的调用名替换。性能基准与优化暂不启用。
 
 ## DSH Web 和终端
 
@@ -31,7 +37,7 @@
 }
 ```
 
-示例中 `unit` 只是导入检查，真实项目请改成单测命令。独立启动和行为用例由操作者提供，不是模型自动创建。多文件项目的每组依赖都需要门禁；用 `exclude` 明确排除不应迁移的测试文件。启用组件库时，**DSH 配置**只接受当前工作区相对版本路径 `libraries/general/<项目>/versions/<版本>` 和 `libraries/migration/<场景>/versions/<版本>`，不是后文内部 API 的绝对路径。
+示例中 `unit` 只是导入检查，真实项目请改成单测命令。此处是手工配置路径。也可先录制源端行为或按规格生成独立契约，再审批注册。多文件项目的每组依赖都需要门禁；用 `exclude` 明确排除不应迁移的测试文件。启用组件库时，**DSH 配置**只接受当前工作区相对版本路径 `libraries/general/<项目>/versions/<版本>` 和 `libraries/migration/<场景>/versions/<版本>`，不是后文内部 API 的绝对路径。
 
 ### Web 会话
 
