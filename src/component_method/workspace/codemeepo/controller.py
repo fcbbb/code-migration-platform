@@ -13,7 +13,7 @@ from component_method.workflow.json_io import load_json, write_json
 
 from .. import migration
 from ..corpus import digest
-from . import knowledge, review
+from . import knowledge, review, skeleton
 from .checks import validate
 from .planning import audit, inventory, prepare
 
@@ -101,6 +101,7 @@ def _translate(folder, image, steps, feedback):
         None,
         {
             "backend": "docker",
+            "_readonly_source": steps[0].get("_readonly_source"),
             "image": image,
             "instructions": json.dumps(prompt, ensure_ascii=False),
         },
@@ -179,6 +180,13 @@ def _run(run, plan, cases, resume, automatic, progress=None):
             }
             if automatic:
                 state.update(parity_round=0, patches=[])
+                if plan.get("skeleton"):
+                    state.update(skeleton.generate(run, scope))
+                    state["learning_base"] = "before"
+                    write_json(
+                        root / "skeleton.json",
+                        {"snapshot": state["snapshot"], "hashes": state["hashes"]},
+                    )
                 if context:
                     state.update(hot=[], conflicts=[])
                     write_json(root / "common_refs.json", context)
@@ -300,15 +308,28 @@ def _advance(run, root, state, plan, cases, context, scope, progress):
         folder = root / "attempts" / uuid4().hex
         folder.mkdir(parents=True)
         # The first final check must run without further edits.
-        if phase == "final" and not state["attempt"]:
+        if (phase == "final" or (plan.get("skeleton") and label == "M0")) and not state[
+            "attempt"
+        ]:
             source = run / state["snapshot"]
         else:
             source = folder / "source"
             previous = state["history"][-1] if state["attempt"] else state
             migration._copy(run / previous["snapshot"], source)
+            if plan.get("skeleton"):
+                selected = [
+                    dict(selected[0], _readonly_source=str(run / "before")),
+                    *selected[1:],
+                ]
             if context:
                 hits = knowledge.retrieve(
-                    source, selected, state["feedback"], context, state["hot"]
+                    run / "before"
+                    if plan.get("skeleton") and not state["attempt"]
+                    else source,
+                    selected,
+                    state["feedback"],
+                    context,
+                    state["hot"],
                 )
                 write_json(folder / "retrieval.json", hits)
                 if progress:
@@ -340,7 +361,10 @@ def _advance(run, root, state, plan, cases, context, scope, progress):
             root, state
         )  # A crashed validator resumes here, without another translation.
     candidate = state["candidate"]
-    report = validate(run / candidate["snapshot"], plan, cases, gate)
+    validation_plan = plan
+    if plan.get("skeleton") and phase == "normal":
+        validation_plan = dict(plan, unit=plan["incremental_unit"])
+    report = validate(run / candidate["snapshot"], validation_plan, cases, gate)
     state["attempt"] += 1
     record = dict(candidate, milestone=label, attempt=state["attempt"], report=report)
     write_json(run / candidate["folder"] / "report.json", report)

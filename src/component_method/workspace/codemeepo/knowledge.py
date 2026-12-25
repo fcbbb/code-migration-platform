@@ -210,10 +210,11 @@ def learn(run, state, record, scope, phase, covered):
         return
     gaps = audit(scope, source)["gaps"]
     blocked = {scope["units"][g["source_id"]]["path"] for g in gaps}
+    original_root = run / state.get("learning_base", state["snapshot"])
     for path in changed:
         if path in blocked or path not in covered:
             continue
-        before = _calls(run / state["snapshot"] / path)
+        before = _calls(original_root / path)
         after = _calls(source / path)
         if len(before) != len(after):
             continue
@@ -225,7 +226,7 @@ def learn(run, state, record, scope, phase, covered):
             continue
         # Reject unrelated edits and reordered calls: the complete syntax tree
         # must match after the one proposed substitution (comments ignored).
-        original = ast.parse((run / state["snapshot"] / path).read_bytes())
+        original = ast.parse((original_root / path).read_bytes())
         for node in ast.walk(original):
             if isinstance(node, ast.Call) and ast.unparse(node.func) == old:
                 node.func = ast.parse(new, mode="eval").body

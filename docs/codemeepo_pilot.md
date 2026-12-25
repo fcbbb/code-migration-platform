@@ -172,3 +172,7 @@ EXP=component_method.workspace.codemeepo.experience
 ```
 
 归档使用独立的 `.agent/codemeepo-experience/<场景>/<版本>.json`，不改变普通组件库和迁移库的激活指针。将返回的 `version`（共享版本含 `shared:` 前缀）放入**新配置** `config.knowledge.experience_versions` 数组。新任务按原 API 精确匹配，并优先使用当前运行的热规则；版本冲突、跨场景或摘要不一致时阻断。发布是经审批的不可变快照，后续发现问题需从新配置中撤下相应版本，不自动更新其他工作区。
+
+## 跨模块骨架模式
+
+默认对源码副本做原地升级。若要从空业务逻辑重建，使用 `config.skeleton: true` 并提供独立的 `incremental_unit` 参数数组（例如仅导入目标模块的命令）。控制器在新目录生成所有范围内 Python 文件的接口骨架，保留显式导入、类、方法、函数和注解，函数体改成 `raise NotImplementedError()`。不修改原始快照。M0 先运行构建、增量测试和启动用例，失败才请求修复。后续 Translator 在 `/original` 只读查看源码，只能在 `/workspace` 编辑目标。未迁移部分仍是桩，因此增量命令应只检查已具备的接口，完整 `unit` 在回补、终验和复验执行。装饰器、默认参数或继承依赖运行期常量时可能需要 M0 修复；本模式适合小型 Python 模块，不自动保证框架初始化行为。

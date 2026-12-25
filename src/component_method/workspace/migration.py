@@ -55,6 +55,9 @@ def _agent(run: Path, library: Path | None, spec: dict):
     cwd = str(run / 'source') if host else '/workspace'
     volumes = {str(run / 'source'): {'bind': cwd, 'mode': 'rw'}}
     prompt = 'Inspect the source and build files. Perform the migration independently. '
+    if spec.get('_readonly_source'):
+        volumes[spec['_readonly_source']] = {'bind': '/original', 'mode': 'ro'}
+        prompt += 'Read /original as the source of truth. Implement the listed stubs only, keeping names and behavior. '
     if library:
         volumes[str(library)] = {'bind': '/library', 'mode': 'ro'}
         prompt += f"Read {library if host else '/library'}/manifest.json and reuse applicable components. "

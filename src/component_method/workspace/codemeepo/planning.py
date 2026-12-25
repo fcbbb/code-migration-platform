@@ -207,6 +207,18 @@ def prepare(raw, config, cases):
         )
         if k in config
     }
+    if type(config.get("skeleton", False)) is not bool:
+        raise ValueError("skeleton 必须是布尔值")
+    if config.get("skeleton"):
+        unit = config.get("incremental_unit")
+        if (
+            not isinstance(unit, list)
+            or not unit
+            or not all(isinstance(v, str) and v for v in unit)
+        ):
+            raise ValueError("骨架模式需配置独立 incremental_unit 命令")
+        plan.update(skeleton=True, incremental_unit=unit)
+        steps[0]["instructions"] = "签名骨架仅修复导入和启动接缝，不初始化业务实现。"
     budget = config.get("parity_budget", 2)
     if type(budget) is not int or not 0 <= budget <= 20:
         raise ValueError("parity_budget")
