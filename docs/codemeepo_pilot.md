@@ -143,3 +143,16 @@ config['knowledge'] = {
 ## 无模型回归
 
 在仓库根目录设置上述 `PILOT_TEST_IMAGE` 后执行 `.venv/bin/python -m pytest tests/migration`。不设置时跳过五项 Docker 集成测试。测试使用脚本化翻译响应，不需要模型凭据。
+
+## 独立 Oracle：先录制再批准
+
+操作员可在工作区外准备 `spec.json`，沿用上面的 `project/scenario/config`，保留固定 `image` 和 `brief`。工具默认执行 compileall，有测试文件时默认运行 pytest；无测试时请明确提供可执行的 `unit`。显式 `cases` 是独立规格契约，不从源端覆盖预期。可用 `probes` 数组提供待录制的 `argv`、`covers` 和可选 `symbols`。只运行已审核的可信项目和命令。
+
+```bash
+ORACLE=component_method.workspace.codemeepo.oracle
+.venv/bin/python -m "$ORACLE" --workspace "$WS" --spec /path/spec.json --draft /path/draft.json
+# 在本地逐项核对参数、输出、排除理由与覆盖，确认后使用上一步打印的摘要
+.venv/bin/python -m "$ORACLE" --workspace "$WS" --draft /path/draft.json --approve "$SHA" --ref square
+```
+
+自动探针支持 Python 顶层公开同步函数，从源测试直接导入调用的字面量、简单参数类型和默认值构建输入，比较两次独立 Docker 执行结果。默认启动探针只检查构建；真实启动行为应另配 `smoke_tests`。类型生成仅适用于普通 JSON 输入输出，不应直接用于有外部副作用的函数。可设 `discover:false` 关闭自动探针。源端输出只是候选基准，不保证符合新规格；输入不充分时需补充契约。批准后以新名称只读保存，不覆盖旧配置；摘要和文件权限用于检测漂移，不替代操作系统权限隔离。原项目变化须重新录制。运行目录 `oracle_manifest.json` 不包含命令或预期。

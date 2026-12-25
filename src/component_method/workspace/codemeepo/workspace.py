@@ -26,6 +26,10 @@ def _profile(ws, ref, scenario, project):
     data = load_json(path)
     if (data["scenario"], data["project"]) != (scenario, project):
         raise ValueError("配置与场景或项目不匹配")
+    if "source_digest" in data:
+        approval = data.pop("approved_sha256", None)
+        if stable_digest(data) != approval or path.stat().st_mode & 0o222:
+            raise ValueError("Oracle 未锁定或审核摘要已变化")
     fingerprint = stable_digest(data)
     config = data["config"]
     for kind in ("general", "migration"):
@@ -40,7 +44,7 @@ def _profile(ws, ref, scenario, project):
             ):
                 raise ValueError("组件库必须指向工作区内固定版本")
             options[key] = str(ws.path(*parts))
-    return config, data["cases"], fingerprint
+    return config, data["cases"], fingerprint, data.get("source_digest")
 
 
 def _progress(run_id, event):
@@ -53,7 +57,9 @@ def execute(ws, scenario, task, *, project, config_ref, resume_run_id=None):
     if resume_run_id is not None and not re.fullmatch("[a-f0-9]{32}", resume_run_id):
         raise ValueError("无效运行 ID")
     source = ws.project(project)
-    config, cases, profile_hash = _profile(ws, config_ref, scenario, project)
+    config, cases, profile_hash, source_hash = _profile(
+        ws, config_ref, scenario, project
+    )
     run_id = resume_run_id or uuid4().hex
     run = ws.path(".agent", "tasks", run_id)
     report = ws.path("reports", "migrations", scenario, task, run_id)
@@ -98,6 +104,24 @@ def execute(ws, scenario, task, *, project, config_ref, resume_run_id=None):
                 tmp = run / uuid4().hex
                 migration._snapshot(ws, source, tmp)
                 tmp.rename(before)
+
+            if source_hash and stable_digest(digest(before)) != source_hash:
+                raise ValueError("源项目与批准的 Oracle 快照不一致")
+            write_json(
+                run / "oracle_manifest.json",
+                {
+                    "profile_hash": profile_hash,
+                    "source_digest": source_hash,
+                    "tests": {
+                        key: {
+                            "covers": case.get("covers", []),
+                            "symbols": case.get("symbols", []),
+                            "origin": case.get("origin", "contract"),
+                        }
+                        for key, case in cases.items()
+                    },
+                },
+            )
 
             def progress(event):
                 save("running", **event)
@@ -188,13 +212,14 @@ def revalidate(ws, scenario, task, run_id, *, image, command):
             run_id,
         ) or not result.get("result"):
             raise ValueError("没有对应的已发布结果")
-        config, cases, profile_hash = _profile(
+        config, cases, profile_hash, source_hash = _profile(
             ws, spec["config_ref"], scenario, spec["project"]
         )
         snapshot = load_json(run / "snapshot.json")
         scope = load_json(run / "codemeepo/scope.json")
         if (
-            profile_hash != spec["profile_hash"]
+            (source_hash and source_hash != stable_digest(snapshot["before"]))
+            or profile_hash != spec["profile_hash"]
             or stable_digest(scope) != snapshot["scope"]
             or digest(output) != snapshot["after"]
         ):
