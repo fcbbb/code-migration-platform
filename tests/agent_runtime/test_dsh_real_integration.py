@@ -1,15 +1,16 @@
 import json
 import os
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import threading
 import time
+from contextlib import suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 from component_method.agent_runtime.contracts import AgentRunRequest
 from component_method.agent_runtime.dsh_headless import DshHeadlessBackend
-
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("COMPONENT_DSH_REAL_INTEGRATION") != "1",
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 
 
 class _ModelHandler(BaseHTTPRequestHandler):
-    requests = []
+    requests: ClassVar[list] = []
 
     def log_message(self, format, *args):
         return
@@ -141,7 +142,10 @@ def _request(output_dir, container_name, *, resume_session_id=None, task="inspec
     )
 
 
-def test_real_dsh_headless_tool_loop_and_resume(tmp_path):
+def test_real_dsh_headless_tool_loop_and_resume(tmp_path, monkeypatch):
+    from component_method.workspace.codemeepo import evidence
+    from component_method.workspace.codemeepo.benchmark import gateway
+
     docker = pytest.importorskip("docker")
     repository = Path(__file__).resolve().parents[2]
     node_bin = Path(
@@ -199,14 +203,23 @@ def test_real_dsh_headless_tool_loop_and_resume(tmp_path):
     output_dir = tmp_path / "run"
     try:
         container.start()
-        backend = DshHeadlessBackend(
-            api_key="fixture-key",
-            base_url=f"http://127.0.0.1:{server.server_port}/v1",
-            repository_root=repository,
-            node_bin=node_bin,
-            host_environment={"NO_PROXY": "127.0.0.1,localhost"},
-        )
-        result = backend.run(_request(output_dir, container_name))
+        upstream = f"http://127.0.0.1:{server.server_port}/v1"
+        with gateway(tmp_path / "meter.json", upstream, "fixture-key", "fixture-model", 5, 100, context_limit=20) as (base, ticket):
+            monkeypatch.setenv("OPENAI_API_BASE", base)
+            monkeypatch.setenv("OPENAI_API_KEY", ticket)
+            with (
+                evidence.capture(output_dir / "codemeepo"),
+                evidence.invocation("extraction", "fixture-model", {}, attempt_id="first") as trace,
+                evidence.metered(trace) as (key, url),
+            ):
+                backend = DshHeadlessBackend(
+                    api_key=key, base_url=url, repository_root=repository, node_bin=node_bin,
+                    host_environment={"NO_PROXY": "127.0.0.1,localhost"},
+                )
+                result = backend.run(_request(output_dir, container_name))
+                trace.update(evidence.backend_metrics(result))
+            assert trace["tools"][0]["link"] == "matched", trace["tools"]
+            assert trace["tools"][0]["next_request_id"] == trace["requests"][1]["id"]
 
         assert result.status == "Submitted"
         assert result.completion_validated is True
@@ -223,14 +236,26 @@ def test_real_dsh_headless_tool_loop_and_resume(tmp_path):
             for request in _ModelHandler.requests[:2]
         )
 
-        resumed = backend.run(
-            _request(
-                output_dir,
-                container_name,
-                resume_session_id=result.session_id,
-                task="reply with resumed and do not submit",
-            )
-        )
+        with (
+            gateway(tmp_path / "meter.json", upstream, "fixture-key", "fixture-model", 5, 100, context_limit=20) as (base, ticket),
+            evidence.capture(output_dir / "codemeepo"),
+            evidence.invocation("extraction", "fixture-model", {}, attempt_id="resume") as trace,
+        ):
+            monkeypatch.setenv("OPENAI_API_BASE", base)
+            monkeypatch.setenv("OPENAI_API_KEY", ticket)
+            with evidence.metered(trace) as (key, url):
+                backend = DshHeadlessBackend(
+                    api_key=key, base_url=url, repository_root=repository, node_bin=node_bin,
+                    host_environment={"NO_PROXY": "127.0.0.1,localhost"},
+                )
+                resumed = backend.run(
+                    _request(
+                        output_dir,
+                        container_name,
+                        resume_session_id=result.session_id,
+                        task="reply with resumed and do not submit",
+                    )
+                )
         assert resumed.session_id == result.session_id
         assert resumed.status == "NoValidatedSubmission"
         assert resumed.final_output == "resumed"
@@ -239,18 +264,21 @@ def test_real_dsh_headless_tool_loop_and_resume(tmp_path):
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=5)
-        try:
+        with suppress(docker.errors.NotFound):
             container.remove(force=True)
-        except Exception:
-            pass
 
 
 @pytest.mark.skipif(not os.getuid() or not os.getgid(), reason='requires non-root user')
-def test_host_migration_with_real_dsh(tmp_path, monkeypatch):
-    from component_method.workspace import WorkspaceContext, migration, migration_batches
+def test_host_migration_with_real_dsh(tmp_path, monkeypatch, tmp_path_factory):
+    from component_method.workspace import (
+        WorkspaceContext,
+        migration,
+        migration_batches,
+    )
+    from component_method.workspace.codemeepo.benchmark import gateway
 
     class HostHandler(_ModelHandler):
-        requests = []
+        requests: ClassVar[list] = []
         host_workspace = WorkspaceContext(tmp_path)
 
     def reject_docker():
@@ -265,14 +293,23 @@ def test_host_migration_with_real_dsh(tmp_path, monkeypatch):
     (tmp_path / 'Makefile').write_text('test:\n\ttest "$$(cat one.txt)" = changed && test "$$(cat two.txt)" = updated\n')
     (tmp_path / 'example.c').write_text('int x;')
     with ThreadingHTTPServer(('127.0.0.1', 0), HostHandler) as server:
-        monkeypatch.setenv('OPENAI_API_BASE', f'http://127.0.0.1:{server.server_port}/v1')
+        upstream = f'http://127.0.0.1:{server.server_port}/v1'
+        ledger = tmp_path_factory.mktemp('meter') / 'ledger.json'
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            result = migration.execute(HostHandler.host_workspace, 'demo', 'example', project='.', mode='batch')
+            with gateway(ledger, upstream, 'fixture-key', 'fixture-model', 4, 52) as (base, ticket):
+                monkeypatch.setenv('OPENAI_API_BASE', base)
+                monkeypatch.setenv('OPENAI_API_KEY', ticket)
+                result = migration.execute(HostHandler.host_workspace, 'demo', 'example', project='.', mode='batch')
         finally:
             server.shutdown()
     assert result['status'] == 'passed'
     assert len(HostHandler.requests) == 4
+    budget = json.loads(ledger.read_text())
+    assert budget['tokens'] == 52
+    for first, follow in zip(budget['calls'][::2], budget['calls'][1::2]):
+        assert follow['tool_messages'][-1]['origin_request'] == first['id']
+        assert follow['tool_messages'][-1]['id_digest'] == first['tool_calls'][0]['id_digest']
     assert not (tmp_path / 'one.txt').exists()
     assert (tmp_path / result['result'] / 'two.txt').read_text() == 'updated'
     report = next((tmp_path / 'reports').rglob('report.json'))

@@ -12,6 +12,12 @@
 
 **使用前提**：使用已加载新版插件及 Python 代码的 DSH 服务。仅支持可信工作区、非 root 用户及用户组、本地 Docker、可供 Docker 挂载的工作区和临时目录。选择可用的 DSH 模型；实际迁移会将任务材料发给配置的模型提供商。请在本地由操作者准备配置，不要将预期输出、测试正文、凭据粘贴到聊天里。配置由工作区权限保护，不等同于对拥有本地文件访问权的用户保密。
 
+### 交付资格
+
+- 下方手工配置未绑定源摘要和审批时，仅供试跑（`delivery_mode=experimental`）。试跑仍可能调用模型、产生费用。候选通过后返回 `experimental_complete`，保留任务和报告，不发布结果、不登记案例、不能正式复验或归档经验。
+- 正式交付请先按后文“独立 Oracle”生成、审核并冻结配置，用新运行验证。`delivery_mode=verified` 只表示具备正式验收资格，成功以 `status=passed` 和交付路径为准。审批依据是可信工作区内的只读配置及内容摘要，不是审批人数字签名。字段残缺、摘要无效、文件可写或来源不符时拒绝，不降级成试跑。
+- 旧任务缺少交付模式标记，不能直接续跑或新归档经验；请用冻结配置新建任务。旧的正式 pytest 配置若没有 `unit_ids`，必须重新生成并审批后新建任务，不能直接复验。其他源绑定有效的旧结果仍可按原配置复验。
+
 ### 一次性配置
 
 示例工作区：`projects/demo/main.py` 初始为 `print('ready')`。新建 `.agent/codemeepo/square.json`，将下面的镜像占位符替换为本地 Python 工具链镜像完整 ID（`docker image inspect <镜像> --format '{{.Id}}'`）。配置名为去掉 `.json` 的文件名，仅允许 1–64 位英文字母、数字、下划线和短横线；单仓库工作区将 `project` 改成 `.`。`.agent` 不进入项目快照。
@@ -59,7 +65,7 @@
 
 ### 发布及恢复
 
-- 原项目不变。只有代码发生变化、全套验证和对齐审计通过且没有延期项，才将候选副本发布到 `results/migrations/<场景>/<任务>/<run_id>/`。在 `reports/migrations/<场景>/<任务>/<run_id>/` 查看 `run.json`、`parity.json` 和 `checks/`。详细证据保留在 `.agent/tasks/<run_id>/codemeepo/`。
+- 原项目不变。只有正式模式下代码发生变化、全套验证和对齐审计通过且没有延期项，才将候选副本发布到 `results/migrations/<场景>/<任务>/<run_id>/`。在 `reports/migrations/<场景>/<任务>/<run_id>/` 查看 `run.json`、`parity.json` 和 `checks/`。详细证据保留在 `.agent/tasks/<run_id>/codemeepo/`。
 - 恢复使用原始快照和同一配置，支持已发布副本存在但记账未完成的恢复。终态失败不会重置预算；更换配置或重新开始需要新运行。已交付项目只能复验，复验不调用翻译模型，重新检查全部用例和结构，配置或结果变更会被拒绝。
 - 通过后只收录工作区本地验证案例，不自动发起后台模型抽取或更新共享库。复验失败的案例不再通过可用性检查。经验规则仍单独待审。
 
@@ -194,3 +200,40 @@ EXP=component_method.workspace.codemeepo.experience
 ## 修复反馈和交付证据
 
 `config.total_attempt_budget` 可设为正整数，限制所有已判定尝试的总数，含 M0、修复、回补和终验，不是模型调用或计费上限。验证失败时只传固定异常类别或输出不符等标签，不传完整日志；同 API、同错误类别的修复卡优先。每次完成后工作区报告目录的 `report.json` 提供逐次门禁、失败 ID 和证据目录，`skips.json` 记录历史跳过和当前延期；`run.json` 才是发布和最近复验状态。`report.json` 中的候选状态不替代交付状态。
+
+
+### P0：如何阅读验收证据
+
+- 推荐在固定镜像中预装 pytest，使用 `unit: ["python3", "-m", "pytest", "-q", "tests"]`。也识别直接的 `pytest` 命令（使用镜像的 python3 导入 pytest）。源端执行后把非空且唯一的 `unit_ids` 写入草稿，审批前逐项核实。其他命令（包括 shell 包装器）标为 `command`，不证明测试数量或完整性，正式结果需另查 `unit_kind`。使用可信测试和普通单进程 pytest；采集钩子与被测代码在同一进程，不是独立可信证明。
+- 报告 `unit_evidence` 对比发现、执行、通过和 teardown 完成清单；跳过、失败、取消选择、漏项或新增项均不能通过。pytest 内部错误、参数错误、证据缺失或损坏阻断本次验证，不当作业务错误修复。骨架普通里程碑用独立增量命令，终验和复验恢复完整清单。参数化 ID 可能含业务数据，报告按私有材料保管；修复反馈不传该证据对象。
+- `codemeepo/report.json` 的 `validation_budget` 按已判定轮次统计，不代表模型请求上限。各轮 `deferred_before/after` 记录尚需回补的 Oracle ID；后续重引入且通过的义务不重复回补。终验仍执行全量门禁。
+- `codemeepo/invocations/*.json` 记录迁移期角色调用、时间、输入输出摘要、可用用量和 Translator 工具摘要。`returned` 只表示调用返回，`provenance=unverified` 不证明真实模型、工具结果被采纳或任务验收成功。此目录不包含 Oracle 草拟阶段调用，不改变原有 DSH 原始日志的保密要求。
+- 独立组件检索 Python API 中，需要仓库屏蔽时显式传 `RetrievalRequest(..., require_repository_masking=True)`。host 不提供 Docker 屏蔽，严格请求在准备输出前拒绝；默认仍允许 host。该选项不是 CodeMeepo 在线 Top-K 配置。
+
+
+## P0 离线基线与请求预算
+
+**执行前必读**：本文所有会调用 CodeMeepo 模型角色的命令（包括草拟、迁移与续跑）均须用下方网关包装。纯录制、审批和离线复验不需要模型。另见[双版本脚本对照](codemeepo-offline.md)。
+
+[parcel 样例](../tests/fixtures/codemeepo/parcel)包含费率计算、报价格式化和边界测试。使用已存在的本地镜像，无需模型：
+
+```bash
+PILOT_TEST_IMAGE=$(docker image inspect python:3.12-slim --format '{{.Id}}') \
+  python -m pytest tests/migration/test_codemeepo_benchmark.py -rs
+```
+
+在可信工作区外保存账本。下面是本地模拟服务的调用模板；设置 `OPENAI_API_BASE` 为已启动的 `http://127.0.0.1:端口/v1`，`MODEL_NAME` 与服务一致。命令需要继承网关下发的环境变量，不要在子进程中重新加载服务配置。
+
+```bash
+python -m component_method.workspace.codemeepo.benchmark \
+  --ledger "$LEDGER" --requests 20 --token-threshold 50000 --context-limit 16384 -- \
+  python -m component_method.workspace.codemeepo.oracle \
+  --workspace "$WORKSPACE" --spec "$SPEC" --draft "$DRAFT"
+```
+
+只有启用 `suggest_scope` 或提供 `contract` 时草拟才调用模型。相应证据在 `.agent/oracle-drafts/<draft_id>/codemeepo/invocations/`，请与冻结配置一起保留；加载时检查 `config.oracle_trace` 的清单和摘要。迁移期清单在运行目录的 `codemeepo/report.json`。无模型草拟不产生调用记录。
+
+- 同一实验的草拟与迁移命令可分次使用相同账本和参数。请求串行转发，先占用次数再发出，缺少有效 `usage.total_tokens` 或中断时停止后续转发。仅支持 Chat Completions JSON 和带 `[DONE]` 的 SSE；网关缓存完整响应再返回，不适合测首字延迟。
+- `--context-limit` 是上游保证的**单次总计费 Token 上界**（含输入、输出、工具和推理开销），不是手填期望输出长度。示例数值仅适用于有该保证的模拟服务。每次请求前必须能预留完整上界，余量不足则不发送；只接受单候选，返回后按实际用量结算并释放差额。已发送的请求不因取消而退款，未知用量冻结账本。若上游违反上界，记录实际消耗并冻结，无法撤销已产生的费用。无法确认上界时不要启用外部服务。该策略不是精确分词或独立的费用担保。
+- 七个角色通过回环网关换取单次调用凭据，结束时撤销。运行目录的 `budget.json` 绑定账本 ID，续跑不能换账本。请在可信位置保存账本，旧格式不直接兼容；不要删除、回滚或复制运行状态来重置预算。独立草稿与迁移如需合并计费必须指定同一账本。CLI 输出各角色的请求次数和已知用量。其他模块和外部进程不在控制范围内。仅在授权后才可用 `--live` 和 HTTPS 上游；来源仍记为 `external_unverified`。
+- `invocations/*.json` 的 `requests` 按角色、运行和尝试记录请求 ID 和摘要。`tools` 中的 `request_id`、`next_request_id` 连接工具事件和第一次回传；`matched` 表示 ID 与结果摘要一致，输入摘要另看 `input_matches`。缺失、重复 ID 或结果不同不视为验证成功。历史消息可能重复出现；无后续调用的末次提交可能没有回传。`report.json` 通过 `attempt_id` 关联该轮 `changes`（相对本次编辑前的文件摘要）与 `check`，不推断是哪条工具命令造成了修改，也不证明模型采纳结果。

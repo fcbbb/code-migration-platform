@@ -55,6 +55,7 @@ class RetrievalRequest:
     step_limit: int = 100
     memory_limit: str = "2g"
     repository_mask_paths: tuple[str, ...] = STANDARD_REPOSITORY_MASK_PATHS
+    require_repository_masking: bool = False
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -281,6 +282,8 @@ def _run_dsh_retrieval(
     kind: str,
 ) -> dict[str, Any]:
     if stage_runtime() == HOST_STAGE_RUNTIME:
+        if request.require_repository_masking:
+            raise RuntimeError("Repository masking requires the Docker stage runtime")
         return _run_host_retrieval(
             request,
             model_config=model_config,
@@ -598,6 +601,8 @@ def run_retrieval_agent(
     model_config: dict[str, Any],
 ) -> dict[str, Any]:
     """Run retrieval with validated file submission and bounded DSH execution."""
+    if request.require_repository_masking and stage_runtime() == HOST_STAGE_RUNTIME:
+        raise RuntimeError("Repository masking requires the Docker stage runtime")
     backend_name = selected_backend_name()
     library = request.component_library.expanduser().resolve()
     output = request.output_dir.expanduser().resolve()

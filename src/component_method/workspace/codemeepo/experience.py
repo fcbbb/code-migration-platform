@@ -76,6 +76,7 @@ def publish(ws, run_id, *, approval=None, shared=False):
         status = load_json(ws.path(*report, "run.json"))
         if (
             spec.get("mode") != "codemeepo"
+            or spec.get("delivery_mode") != "verified"
             or status["status"] != "passed"
             or not verified(ws.path(".agent", "corpus", "migrations", scenario, run_id))
         ):

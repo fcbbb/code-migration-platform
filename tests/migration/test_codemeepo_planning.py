@@ -97,7 +97,11 @@ def test_all_green_still_requires_parity(project, monkeypatch, repair):
             )
 
     monkeypatch.setattr(cm, "_translate", translate)
-    monkeypatch.setattr(cm, "validate", lambda *args: {"passed": True})
+    monkeypatch.setattr(
+        cm,
+        "validate",
+        lambda *args: {"passed": True, "executed": args[-1], "failed": []},
+    )
     state = cm.run_auto(*project)
     assert state["status"] == ("verified_candidate" if repair else "failed")
     assert [h["milestone"] for h in state["history"]] == [

@@ -1,13 +1,14 @@
 """Exercise the real writer container, replacing only the external model backend."""
 
 import os
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
 import docker
 from component_method.workspace import migration
-from component_method.workspace.codemeepo import run_pilot
+from component_method.workspace.codemeepo import evidence, run_pilot
 
 
 @pytest.mark.skipif(
@@ -49,6 +50,7 @@ def test_writer_cannot_see_oracle(tmp_path, monkeypatch):
                 client.close()
             return SimpleNamespace(status=migration.SUBMITTED, final_output="updated")
 
+    monkeypatch.setattr(evidence, "metered", lambda row: nullcontext(("mock", "mock")))
     monkeypatch.setattr(migration, "DshHeadlessBackend", Backend)
     for key in ("MODEL_NAME", "OPENAI_API_KEY", "OPENAI_API_BASE"):
         monkeypatch.setenv(key, "unused")

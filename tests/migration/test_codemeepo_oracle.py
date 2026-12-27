@@ -70,7 +70,8 @@ def test_independent_contract_and_auditable_scope(source, monkeypatch):
     calls = []
 
     def respond(role, instructions, payload):
-        calls.append(role)
+        with oracle.evidence.invocation(role, "fixture", payload):
+            calls.append(role)
         if role == "Scoper":
             return {"exclude": {"obsolete.py": "explicitly obsolete"}}
         assert set(payload) == {"contract", "functions"} and list(
@@ -94,6 +95,14 @@ def test_independent_contract_and_auditable_scope(source, monkeypatch):
     assert "obsolete.py" in draft["config"]["exclude"]
     assert draft["cases"]["S0001"]["stdout"] == '[["ok", 36], [6], {}]\n'
     assert len(draft["cases"]) == 2
+    trace = draft["config"]["oracle_trace"]
+    assert len(trace["invocations"]) == 2
+    oracle.freeze(ws, "trace", draft, stable_digest(draft))
+    workspace._profile(ws, "trace", "port", "demo")
+    root = ws.path(".agent", "oracle-drafts", trace["draft_id"], "codemeepo")
+    next((root / "invocations").glob("*.json")).write_text("{}")
+    with pytest.raises(ValueError, match="草拟证据"):
+        workspace._profile(ws, "trace", "port", "demo")
 
 
 def test_contract_author_cannot_choose_commands(source, monkeypatch):
@@ -159,3 +168,35 @@ def test_approved_suite_to_delivery_and_offline_replay(source, monkeypatch):
     assert migration.validate(ws, "port", "demo", key)["status"] == "passed"
     pack = experience.publish(ws, key)["preview"]
     assert pack["rules"][0]["old"] == "_old" and pack["rules"][0]["new"] == "_new"
+
+
+def test_pytest_ids_bound_to_oracle(source, monkeypatch):
+    import subprocess
+    import sys
+
+    ws, spec = source
+    src = ws.root / "projects/demo/test_maths.py"
+    src.write_text(
+        "from maths import square\ndef test_square(): assert square(7)==49\n"
+    )
+    spec["config"]["unit"] = [sys.executable, "-m", "pytest", "-q"]
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+    def local(path, image, argv):
+        result = subprocess.run(
+            argv, cwd=path, capture_output=True, text=True, timeout=20, check=False
+        )
+        return ProcessResult(result.returncode, result.stdout, result.stderr)
+
+    monkeypatch.setattr(oracle, "observe", local)
+    draft = oracle.build(ws, spec)
+    assert draft["config"]["unit_ids"] == ["test_maths.py::test_square"]
+    oracle.freeze(ws, "pytest", draft, stable_digest(draft))
+    config, cases, *_ = workspace._profile(ws, "pytest", "port", "demo")
+    _, plan = oracle.prepare(oracle.inventory(src.parent), config, cases)
+    assert plan["unit_ids"] == config["unit_ids"]
+    del draft["config"]["unit_ids"]
+    oracle.freeze(ws, "legacy", draft, stable_digest(draft))
+    with pytest.raises(ValueError, match="unit_ids"):
+        workspace._profile(ws, "legacy", "port", "demo")

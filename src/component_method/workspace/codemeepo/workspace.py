@@ -14,8 +14,10 @@ from .. import migration
 from ..corpus import digest, record_case
 from .checks import validate
 from .controller import run_auto
+from .evidence import manifest
 from .experience import resolve
 from .planning import audit
+from .unit import pytest_command
 
 
 def _profile(ws, ref, scenario, project, *, for_validation=False):
@@ -27,12 +29,36 @@ def _profile(ws, ref, scenario, project, *, for_validation=False):
     data = load_json(path)
     if (data["scenario"], data["project"]) != (scenario, project):
         raise ValueError("配置与场景或项目不匹配")
-    if "source_digest" in data:
+    if "source_digest" in data or "approved_sha256" in data:
+        source_hash = data.get("source_digest")
+        if not isinstance(source_hash, str) or not re.fullmatch(
+            "[0-9a-f]{64}", source_hash
+        ):
+            raise ValueError("Oracle 缺少有效源摘要")
         approval = data.pop("approved_sha256", None)
         if stable_digest(data) != approval or path.stat().st_mode & 0o222:
             raise ValueError("Oracle 未锁定或审核摘要已变化")
+    elif for_validation:
+        raise ValueError("未经审批的实验配置不能正式复验")
     fingerprint = stable_digest(data)
     config = data["config"]
+    if "oracle_trace" in config:
+        trace = config["oracle_trace"]
+        draft_id = trace["draft_id"]
+        if not re.fullmatch("[0-9a-f]{32}", draft_id):
+            raise ValueError("无效草稿 ID")
+        root = ws.path(".agent", "oracle-drafts", draft_id, "codemeepo")
+        if not root.is_dir() or manifest(root) != trace["invocations"]:
+            raise ValueError("Oracle 草拟证据缺失或已变化")
+    if "source_digest" in data and pytest_command(config["unit"]):
+        ids = config.get("unit_ids")
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or not all(isinstance(v, str) and v for v in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            raise ValueError("正式 pytest 验收需要重新录制非空且唯一的 unit_ids")
     options = config.get("knowledge", {})
     if "reviewed_rules" in options:
         raise ValueError("请使用已审核的 experience_versions")
@@ -79,6 +105,7 @@ def execute(ws, scenario, task, *, project, config_ref, resume_run_id=None):
         "project": project,
         "mode": "codemeepo",
         "config_ref": config_ref,
+        "delivery_mode": "verified" if source_hash else "experimental",
     }
     spec = dict(
         identity, profile_hash=profile_hash, backend="docker", image=config["image"]
@@ -146,7 +173,9 @@ def execute(ws, scenario, task, *, project, config_ref, resume_run_id=None):
             for name in ("skips.json", "report.json"):
                 write_json(report / name, load_json(root / name))
             summary = {
+                "oracle_trace": config.get("oracle_trace"),
                 "attempts": len(state["history"]),
+                "unit_kind": "pytest" if pytest_command(config["unit"]) else "command",
                 "parity_round": state["parity_round"],
                 "hot_rules": len(state.get("hot", [])),
                 "skipped": len(state["skipped"]),
@@ -168,9 +197,14 @@ def execute(ws, scenario, task, *, project, config_ref, resume_run_id=None):
                 or state["deferred"]
             ):
                 raise ValueError("终验与对齐证据不完整")
+            if not source_hash:
+                return save("experimental_complete", **summary)
+            before_hashes = digest(before)
+            if stable_digest(before_hashes) != source_hash:
+                raise ValueError("交付前源快照已变化")
             scope = load_json(root / "scope.json")
             snapshot = {
-                "before": digest(before),
+                "before": before_hashes,
                 "after": state["hashes"],
                 "scope": stable_digest(scope),
                 "parity": stable_digest(parity),
@@ -229,7 +263,7 @@ def revalidate(ws, scenario, task, run_id, *, image, command):
         snapshot = load_json(run / "snapshot.json")
         scope = load_json(run / "codemeepo/scope.json")
         if (
-            (source_hash and source_hash != stable_digest(snapshot["before"]))
+            source_hash != stable_digest(snapshot["before"])
             or profile_hash != spec["profile_hash"]
             or stable_digest(scope) != snapshot["scope"]
             or digest(output) != snapshot["after"]

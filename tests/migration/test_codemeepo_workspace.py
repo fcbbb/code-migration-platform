@@ -4,10 +4,22 @@ import sys
 
 import pytest
 
+from component_method.languages.contracts import stable_digest
 from component_method.workflow.json_io import load_json, write_json
 from component_method.workflow.workspace_migration import main
 from component_method.workspace import WorkspaceContext, migration
 from component_method.workspace.codemeepo import controller, workspace
+from component_method.workspace.corpus import digest
+
+
+def approve(profile, data):
+    data.pop("approved_sha256", None)
+    data["source_digest"] = stable_digest(digest(profile.parents[2] / "projects/demo"))
+    data["approved_sha256"] = stable_digest(data)
+    if profile.exists():
+        profile.chmod(0o600)
+    write_json(profile, data)
+    profile.chmod(0o400)
 
 
 @pytest.fixture
@@ -17,7 +29,7 @@ def job(tmp_path, monkeypatch):
     src.mkdir(parents=True)
     (src / "main.py").write_text("print(1)\n")
     config = tmp_path / ".agent/codemeepo/demo.json"
-    write_json(
+    approve(
         config,
         {
             "project": "demo",
@@ -93,7 +105,7 @@ def test_cli_and_revalidation(job, monkeypatch, capsys):
         migration.validate(ws, "upgrade", "demo", run_id, command="true")
     data = load_json(profile)
     data["cases"]["B"]["stdout"] = "changed"
-    write_json(profile, data)
+    approve(profile, data)
     with pytest.raises(ValueError, match="变化"):
         migration.validate(ws, "upgrade", "demo", run_id)
 
@@ -140,7 +152,7 @@ def test_profile_constraints(job):
     data["config"]["knowledge"] = {
         "general_library": "libraries/general/../versions/item"
     }
-    write_json(profile, data)
+    approve(profile, data)
     with pytest.raises(ValueError):
         migration.execute(ws, **args)
     assert not ws.tasks.exists()
@@ -168,7 +180,7 @@ def test_docker_workspace_delivery(job, monkeypatch):
     ws, profile, args = job
     data = load_json(profile)
     data["cases"]["A"] = {"argv": ["python3", "-c", "import sys"], "stdout": ""}
-    write_json(profile, data)
+    approve(profile, data)
     monkeypatch.setattr(controller, "validate", validate)
     monkeypatch.setattr(workspace, "validate", validate)
     result = migration.execute(ws, **args)
@@ -186,7 +198,7 @@ def test_semantic_patch_and_frozen_evidence(job, monkeypatch):
     ws, profile, args = job
     data = load_json(profile)
     data["config"]["semantic_review"] = True
-    write_json(profile, data)
+    approve(profile, data)
     roles = []
 
     def respond(role, instructions, payload):
@@ -229,7 +241,7 @@ def test_missing_verdict_requires_review(job, monkeypatch):
     ws, profile, args = job
     data = load_json(profile)
     data["config"]["semantic_review"] = True
-    write_json(profile, data)
+    approve(profile, data)
     answers = iter([{"analysis": "scope"}, {"M0": "start", "M1": "update"}, {}])
     monkeypatch.setattr(controller.review, "ask", lambda *args: next(answers))
     with pytest.raises(ValueError, match="逐一"):
@@ -255,6 +267,8 @@ def test_publish_and_reuse_verified_rules(job, monkeypatch, tmp_path, shared):
     path = ws.root / "projects/demo/main.py"
     path.write_text("def legacy(): return 1\ndef modern(): return 2\nprint(legacy())\n")
 
+    approve(profile, load_json(profile))
+
     def migrate(folder, image, steps, feedback):
         if steps[0]["id"] == "M1":
             (folder / "source/main.py").write_text(
@@ -273,7 +287,7 @@ def test_publish_and_reuse_verified_rules(job, monkeypatch, tmp_path, shared):
     assert experience.publish(ws, key, approval=token, shared=shared) == receipt
     cfg = load_json(profile)
     cfg["config"]["knowledge"]["experience_versions"] = [receipt["version"]]
-    write_json(profile.with_name("second.json"), cfg)
+    approve(profile.with_name("second.json"), cfg)
     new = migration.execute(ws, **(args | {"config_ref": "second"}))
     run = ws.tasks / new["run_id"]
     state = load_json(run / "codemeepo/state.json")
@@ -288,7 +302,7 @@ def test_total_budget_and_public_evidence(job):
     ws, profile, args = job
     data = load_json(profile)
     data["config"]["total_attempt_budget"] = 1
-    write_json(profile, data)
+    approve(profile, data)
     result = migration.execute(ws, **args)
     report = ws.root / "reports/migrations/upgrade/demo" / result["run_id"]
     assert result["reason"] == "total_attempt_budget_exhausted"
@@ -296,3 +310,36 @@ def test_total_budget_and_public_evidence(job):
     assert load_json(report / "skips.json")["skipped"] == []
     assert "stdout" not in (report / "report.json").read_text()
     assert not (ws.root / "results").exists()
+
+
+def test_unapproved_run_is_experimental(job):
+    from component_method.workspace.codemeepo import experience
+
+    ws, profile, args = job
+    data = load_json(profile)
+    del data["approved_sha256"], data["source_digest"]
+    profile.chmod(0o600)
+    write_json(profile, data)
+    result = migration.execute(ws, **args)
+    assert result["status"] == "experimental_complete"
+    assert result["delivery_mode"] == "experimental" and "result" not in result
+    assert not (ws.root / "results/migrations/upgrade/demo" / result["run_id"]).exists()
+    assert not (ws.root / ".agent/corpus/migrations/upgrade" / result["run_id"]).exists()
+    with pytest.raises(ValueError, match="终验"):
+        experience.publish(ws, result["run_id"])
+    with pytest.raises(ValueError, match="实验配置"):
+        workspace._profile(ws, "demo", "upgrade", "demo", for_validation=True)
+
+
+@pytest.mark.parametrize("bad", [None, "", "abc", 1])
+def test_invalid_source_binding_rejected(job, bad):
+    ws, profile, args = job
+    data = load_json(profile)
+    data.pop("approved_sha256")
+    data["source_digest"] = bad
+    profile.chmod(0o600)
+    write_json(profile, dict(data, approved_sha256=stable_digest(data)))
+    profile.chmod(0o400)
+    with pytest.raises(ValueError, match="源摘要"):
+        migration.execute(ws, **args)
+    assert not ws.tasks.exists()

@@ -68,6 +68,11 @@ def test_translate_from_readonly_source(tmp_path, monkeypatch):
                 client.close()
             return SimpleNamespace(status=migration.SUBMITTED, final_output="done")
 
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(
+        controller.evidence, "metered", lambda row: nullcontext(("mock", "mock"))
+    )
     monkeypatch.setattr(migration, "DshHeadlessBackend", Backend)
     config = {
         "image": os.environ["PILOT_TEST_IMAGE"],

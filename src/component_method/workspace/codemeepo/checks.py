@@ -8,6 +8,7 @@ from component_method.component_build.validation.execution import execute_invoca
 from component_method.languages.contracts import RuntimeInvocation
 
 from ..migration import _copy
+from .unit import measure
 
 
 def observe(source, image, argv):
@@ -59,7 +60,15 @@ def _diagnose(result, case=None):
 def validate(source, plan, cases, gate):
     report = {"gate": gate, "executed": [], "failed": [], "passed": False}
     for layer in ("build", "unit"):
-        result = observe(source, plan["image"], plan[layer])
+        if layer == "unit":
+            result, evidence = measure(
+                observe, source, plan["image"], plan[layer], plan.get("unit_ids")
+            )
+            report["unit_evidence"] = evidence
+            if not result.returncode and evidence["complete"] is False:
+                return dict(report, layer=layer, diagnostic="unit_incomplete")
+        else:
+            result = observe(source, plan["image"], plan[layer])
         if result.returncode:
             return dict(
                 report,

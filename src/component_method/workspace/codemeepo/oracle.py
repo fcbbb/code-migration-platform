@@ -7,15 +7,17 @@ import os
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from component_method.languages.contracts import stable_digest
 from component_method.workflow.json_io import load_json
 
 from .. import WorkspaceContext, migration
-from . import review
+from . import evidence, review
 from .checks import observe
 from .controller import _check_inputs
 from .planning import inventory, prepare
+from .unit import measure
 
 # Only inputs are passed to the target process. Expected observations stay outside.
 DRIVER = """import importlib,json,sys
@@ -226,9 +228,26 @@ def _author(raw, config, contract):
 
 
 def build(ws, spec):
+    if spec.get("suggest_scope") is not True and "contract" not in spec:
+        return _build(ws, spec)
+    draft_id = uuid4().hex
+    root = ws.path(".agent", "oracle-drafts", draft_id, "codemeepo")
+    root.mkdir(parents=True)
+    with evidence.capture(root):
+        draft = _build(ws, spec)
+    draft["config"]["oracle_trace"] = {
+        "draft_id": draft_id,
+        "invocations": evidence.manifest(root),
+    }
+    return draft
+
+
+def _build(ws, spec):
     if not os.getuid() or not os.getgid():
         raise RuntimeError("需使用非 root 用户及用户组")
     config = dict(spec["config"])
+    if "oracle_trace" in config:
+        raise ValueError("oracle_trace 由草拟阶段生成")
     image = config["image"]
     if not re.fullmatch("sha256:[0-9a-f]{64}", image):
         raise ValueError("必须固定镜像")
@@ -248,9 +267,15 @@ def build(ws, spec):
             config.setdefault("unit", ["python3", "-m", "pytest", "-q", *tests])
         if "unit" not in config:
             raise ValueError("未发现源测试，请指定 unit 命令")
-        for layer in ("build", "unit"):
-            if observe(source, image, config[layer]).returncode:
-                raise ValueError(f"源端 {layer} 未通过")
+        if observe(source, image, config["build"]).returncode:
+            raise ValueError("源端 build 未通过")
+        result, evidence = measure(
+            observe, source, image, config["unit"], config.get("unit_ids")
+        )
+        if result.returncode or evidence["complete"] is False:
+            raise ValueError("源端 unit 未通过或测试清单不完整")
+        if evidence["kind"] == "pytest":
+            config["unit_ids"] = evidence["expected"]
         cases = dict(spec.get("cases", {}))
         if "contract" in spec:
             authored = _author(raw, config, spec["contract"])

@@ -390,9 +390,11 @@ def test_dsh_retrieval_system_prompt_embeds_shell_quoted_task_id():
     assert "--task-id task-1" in prompt
 
 
+@pytest.mark.parametrize("plane", ["docker", "host"])
 def test_dsh_retrieval_uses_masked_container_and_validated_checker(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, plane
 ):
+    monkeypatch.setenv("COMPONENT_DSH_STAGE_RUNTIME", plane)
     import component_method.retrieval.service as service
     import docker
 
@@ -481,6 +483,18 @@ def test_dsh_retrieval_uses_masked_container_and_validated_checker(
     request = captured["request"]
     assert result["selected_bundle_ids"] == []
     assert request.role == "retrieval"
+    if plane == "host":
+        assert request.container_cwd == str(library.resolve())
+        assert "create" not in captured
+        metadata = json.loads((output / "metadata.json").read_text())
+        assert metadata["stage_runtime"] == "host" and "unavailable" in metadata["repository_masking"]
+        with pytest.raises(RuntimeError, match="masking requires"):
+            run_retrieval_agent(
+                RetrievalRequest("task-2", "test", "f()", library, tmp_path / "strict", "fixture-image", require_repository_masking=True),
+                model_config={"model_name": "fixture-model"},
+            )
+        assert not (tmp_path / "strict").exists()
+        return
     assert request.container_cwd == "/component-library"
     assert request.total_timeout_seconds == 321
     assert request.step_limit == 17

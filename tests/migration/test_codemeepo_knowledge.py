@@ -180,6 +180,11 @@ def test_reference_reaches_agent_without_oracle(pilot, monkeypatch):
         prompts.append(json.loads(spec["instructions"]))
         translate(folder, None, prompts[-1]["milestones"], None)
 
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(
+        cm.evidence, "metered", lambda row: nullcontext(("mock", "mock"))
+    )
     monkeypatch.setattr(cm.migration, "_agent", agent)
     cm.run_auto(*pilot)
     assert prompts[2]["reference_data_only"][0]["kind"] == "hot"

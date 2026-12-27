@@ -144,3 +144,34 @@ def test_real_docker_oracle_with_scripted_translator(pilot, monkeypatch):
     state = cm.run_pilot(*pilot)
     assert calls[1]["failed"] == ["A"] and "stdout" not in calls[1]
     assert state["status"] == "verified_candidate"
+
+
+def test_reintroduced_obligation_needs_no_retry(pilot, monkeypatch):
+    run, plan, _cases = pilot
+    plan["milestones"][-1]["introduced_tests"] = ["C", "D"]
+    gates = []
+
+    def check(source, plan, cases, gate):
+        gates.append(gate)
+        return verdict(gate, "C" if len(gates) == 3 else "")
+
+    monkeypatch.setattr(cm, "validate", check)
+    state = cm.run_pilot(*pilot)
+    assert state["status"] == "verified_candidate"
+    assert [r["milestone"] for r in state["history"]] == [
+        "M0",
+        "M1",
+        "M2",
+        "M3",
+        "final",
+    ]
+    report = load_json(run / "codemeepo/report.json")
+    assert report["validation_budget"]["used"] == 5
+    assert report["attempts"][2]["deferred_after"] == ["C"]
+    assert report["attempts"][3]["deferred_after"] == []
+
+
+def test_missing_gate_cannot_pass(pilot, monkeypatch):
+    monkeypatch.setattr(cm, "validate", lambda *args: verdict([]))
+    with pytest.raises(ValueError, match="清单不完整"):
+        cm.run_pilot(*pilot)

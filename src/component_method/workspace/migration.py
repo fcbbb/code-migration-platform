@@ -48,7 +48,8 @@ def _project_root(ws, spec):
 
 
 def _agent(run: Path, library: Path | None, spec: dict):
-    backend = DshHeadlessBackend(api_key=os.environ['OPENAI_API_KEY'], base_url=os.environ['OPENAI_API_BASE'])
+    key, base = spec.get('_metered_endpoint') or (os.environ['OPENAI_API_KEY'], os.environ['OPENAI_API_BASE'])
+    backend = DshHeadlessBackend(api_key=key, base_url=base)
     backend.validate_runtime()
     host = spec.get('backend') == 'host'
     output = run / spec.get('session', 'agent')
@@ -75,6 +76,8 @@ def _agent(run: Path, library: Path | None, spec: dict):
             container_cwd=cwd, container_exec_user=user, host_command_env=env,
             command_timeout_seconds=120, total_timeout_seconds=1500,
             step_limit=None, submission_mode='none', submission_role=None))
+        if spec.get('_on_result'):
+            spec['_on_result'](result)
         summary = result.final_output.strip()[:2000]
         summary_path = output / 'summary.json' if 'session' in spec else run / 'agent-summary.json'
         write_json(summary_path, {'summary': summary})
