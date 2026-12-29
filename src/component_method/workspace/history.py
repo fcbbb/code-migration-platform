@@ -3,13 +3,13 @@ import hashlib
 import json
 from pathlib import Path
 
-from component_method.source_text import decode_source
-
 from component_method.languages.registry import default_registry
 from component_method.source_scan.history_packets import build_packets
+from component_method.source_text import decode_source
 from component_method.workflow.json_io import write_json
-from .libraries import regular_files
+
 from .corpus import digest, verified
+from .libraries import regular_files
 
 
 def _example(source: Path, output: Path, scenario: str, *, changed=None) -> dict:
@@ -70,7 +70,9 @@ def _example(source: Path, output: Path, scenario: str, *, changed=None) -> dict
     return row
 
 
-def prepare_history(ws, scenario: str, kind: str, run: Path) -> Path:
+def prepare_history(ws, scenario: str, kind: str, run: Path, *, case_id: str | None = None) -> Path:
+    if case_id is not None and kind != 'corpus':
+        raise ValueError('增量维护仅支持已验证案例')
     source = (ws.path('.agent', 'corpus', 'migrations', scenario) if kind == 'corpus'
               else ws.path('migrations', scenario, kind))
     if kind == 'history':
@@ -83,7 +85,9 @@ def prepare_history(ws, scenario: str, kind: str, run: Path) -> Path:
         raise ValueError('缺少迁移示例：请选择已有的 history、examples 或 corpus')
     history = run / 'history'
     examples = []
-    for path in sorted(source.iterdir()):
+    cases = (sorted(source.iterdir()) if case_id is None else
+             [ws.path('.agent', 'corpus', 'migrations', scenario, case_id)])
+    for path in cases:
         if path.is_symlink():
             raise ValueError('迁移示例不支持符号链接')
         if path.is_dir() and not path.name.startswith('.'):

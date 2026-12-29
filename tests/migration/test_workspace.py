@@ -5,8 +5,7 @@ import pytest
 from component_method.languages.contracts import ProcessResult
 from component_method.runtime_paths import REPOSITORY_ROOT
 from component_method.workflow.json_io import write_json
-from component_method.workspace import WorkspaceContext
-from component_method.workspace import migration
+from component_method.workspace import WorkspaceContext, migration
 
 
 def test_system_and_collection_are_not_projects(tmp_path, monkeypatch):
@@ -79,6 +78,7 @@ def test_write_probe_uses_migration_identity():
 def test_automatic_cycle_stays_in_workspace(tmp_path, monkeypatch, capsys):
     import json
     import sys
+
     from component_method.workflow import workspace_migration as flow
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setenv('COMPONENT_MIGRATION_BACKEND', 'host')
@@ -96,8 +96,8 @@ def test_automatic_cycle_stays_in_workspace(tmp_path, monkeypatch, capsys):
         (run / 'source/main.c').write_text('changed')
         return 'fixture'
 
-    def extract(ws, scenario, kind, scan_only):
-        assert kind == 'corpus' and not scan_only
+    def extract(ws, scenario, kind, scan_only, *, case_id):
+        assert kind == 'corpus' and not scan_only and case_id == result['run_id']
         version = 'a' * 32
         target = ws.path('libraries', 'migration', scenario, 'versions', version)
         write_json(target / 'manifest.json', {'kind': 'methodology', 'components': [{'bundle_id': 'demo'}]})
@@ -105,7 +105,7 @@ def test_automatic_cycle_stays_in_workspace(tmp_path, monkeypatch, capsys):
         (target / 'components/demo/README.md').write_text('method')
         (target / 'library_lock.json').write_text('private paths')
         flow.activate(target.parent.parent, version)
-        return {'run_id': version}
+        return {'run_id': version, 'merged': {'component_count': 1}}
 
     monkeypatch.setattr(flow, 'extract', extract)
     monkeypatch.setattr(migration, '_agent', agent)

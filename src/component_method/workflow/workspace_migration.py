@@ -4,35 +4,43 @@ import json
 import os
 import subprocess
 import sys
-
-from filelock import FileLock
 from pathlib import Path
 from uuid import uuid4
+
+from filelock import FileLock
 
 from component_method.component_build.methodology import pipeline
 from component_method.workspace import WorkspaceContext
 from component_method.workspace.history import prepare_history
-from component_method.workspace.libraries import activate
+from component_method.workspace.libraries import activate, activate_increment
+
 from .json_io import load_json, write_json
 
 
-def extract(ws: WorkspaceContext, scenario: str, kind: str, scan_only: bool) -> dict:
+def extract(ws: WorkspaceContext, scenario: str, kind: str, scan_only: bool, *, case_id: str | None = None) -> dict:
     version = uuid4().hex
     run = ws.path('.agent', 'migration', scenario, 'runs', version)
     run.mkdir(parents=True)
-    history = prepare_history(ws, scenario, kind, run)
+    history = prepare_history(ws, scenario, kind, run, case_id=case_id)
     if scan_only:
         result = pipeline.scan(history, run)
         result['root'] = str(history.relative_to(ws.root))
         write_json(run.parent / 'scan.json', dict(result, run_id=version))
     else:
-        target = ws.path('libraries', 'migration', scenario, 'versions', version)
+        # Never expose the single-case output as the active scenario library.
+        target = (run / 'addition' if case_id is not None else
+                  ws.path('libraries', 'migration', scenario, 'versions', version))
         args = pipeline.build_parser().parse_args(['--history', str(history), '--runs', str(run),
                                                   '--library', str(target), '--stage', 'all'])
         result = pipeline.run(args)
         if result['status'] != 'ok' or not result.get('verify', {}).get('component_count'):
             raise RuntimeError('未生成可发布的迁移组件，保留旧版本')
-        activate(target.parent.parent, version)
+        if case_id is None:
+            activate(target.parent.parent, version)
+        else:
+            snapshot = ws.path('.agent', 'tasks', case_id, 'shared-library')
+            result['merged'] = activate_increment(ws, scenario, version, target,
+                                                  shared_snapshot=snapshot if snapshot.is_dir() else None)
     return dict(result, run_id=version)
 
 
@@ -49,8 +57,9 @@ def maintenance(ws, scenario, case_id):
             return load_json(state)
         write_json(state, {'status': 'running'})
         try:
-            result = extract(ws, scenario, 'corpus', False)
-            outcome = {'status': 'completed', 'version': result['run_id']}
+            result = extract(ws, scenario, 'corpus', False, case_id=case_id)
+            outcome = {'status': 'completed', 'version': result['run_id'],
+                       'component_count': result['merged']['component_count']}
         except Exception as exc:
             write_json(state, {'status': 'failed', 'error': str(exc)})
             raise
@@ -120,7 +129,7 @@ def main() -> int:
         if result.get('case_id') and result.get('mode') != 'codemeepo':
             try:
                 result['maintenance'] = enqueue(ws, args.scenario, result['case_id'])
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - maintenance must not invalidate a finished migration
                 result['knowledge_error'] = str(exc)
     else:
         result = extract(ws, args.scenario, args.source, args.scan_only)

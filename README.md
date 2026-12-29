@@ -245,6 +245,8 @@ PYTHONPATH=src .venv/bin/python -m component_method.workspace.shared import ../w
 
 在 DSH 中先用 `component_workspace_inspect` 检查项目，再用 `migration_extract` 指定场景 `demo`、`scan_only=true` 离线检查。若两种来源都存在，明确选择 `source=examples` 或 `source=history`。完整抽取需要会话模型和运行环境。发布版本指针相对于当前组件库解析。
 
+**自动维护与手动抽取不同。** 普通迁移通过任务配置的验证后，后台只抽取本次收录的案例。新组件通过审核后，与该场景当前本地库合并；没有本地库时，沿用本次迁移固定的共享库副本（如有）。同一来源案例不会重复加入，不同案例的同名组件保留独立 ID。只有新版本校验通过才切换 `current.json`，原版本不变。可在 `.agent/tasks/<run_id>/maintenance.json` 查看维护结果。手动 `migration_extract` 仍从所选来源独立建库，不自动合并其他来源。验证范围取决于任务的验证命令，静态检查通过不代表数值等价。
+
 ### 迁移任务和复验
 
 **CodeMeepo（可选）**：按 [DSH 配置和使用示例](docs/codemeepo_pilot.md#dsh-web-和终端) 登记 Python 项目的迁移目标与独立 Oracle 后，可在 Web 对话中明确要求 CodeMeepo 迁移，或在终端使用 `/codemeepo run 场景 项目 配置名`。该模式固定使用 Docker，全量验证和结构审计均通过后才发布，不自动启动组件库维护。下述默认宿主策略仅适用于原有模式。

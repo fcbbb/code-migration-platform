@@ -7,10 +7,11 @@ No code, no target-project paths, no gold files.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,12 +42,10 @@ def _write_json(path: Path, value: Any) -> None:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _sha256(path: Path) -> str:
-    import hashlib
-
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -284,10 +283,36 @@ def publish(
             }
         )
 
+    lock = {
+        "history_root": str(corpus.root),
+        "history_digest": corpus_digest(corpus.root),
+        "curation_sha256": _sha256(entries_path),
+        "review_root": str(review_root) if review_root else None,
+        "policy": {
+            "publication_gate": "review verdict == publish",
+            "held_out_projects": sorted(_held_out(corpus)),
+        },
+        "components": component_digests,
+    }
+    _write_catalog(destination, corpus.index.get("library_id") or "transformation-library", published, lock)
+    return {
+        "schema": "methodology-publication-v1",
+        "library": str(destination),
+        "component_count": len(published),
+        "skipped": skipped,
+        "components": [
+            {"bundle_id": item["bundle_id"], "capability": item["capability"]}
+            for item in published
+        ],
+        "history_digest": lock["history_digest"],
+    }
+
+
+def _write_catalog(destination: Path, library_id: str, published: list[dict], lock: dict) -> None:
     manifest = {
         "schema_version": LIBRARY_SCHEMA,
         "kind": "methodology",
-        "library_id": corpus.index.get("library_id") or "transformation-library",
+        "library_id": library_id,
         "version": 1,
         "generated_by": GENERATED_BY,
         "generated_at": _now(),
@@ -311,34 +336,78 @@ def publish(
     (destination / "SELECTION.md").write_text(
         _selection_markdown(published), encoding="utf-8"
     )
-    lock = {
+    _write_json(destination / "library_lock.json", {
+        **lock,
         "schema": LOCK_SCHEMA,
         "library_id": manifest["library_id"],
         "version": manifest["version"],
         "created_at": _now(),
-        "history_root": str(corpus.root),
-        "history_digest": corpus_digest(corpus.root),
-        "curation_sha256": _sha256(entries_path),
-        "review_root": str(review_root) if review_root else None,
         "publication": {"status": "published", "generated_by": GENERATED_BY},
-        "policy": {
-            "publication_gate": "review verdict == publish",
-            "held_out_projects": sorted(_held_out(corpus)),
-        },
-        "components": component_digests,
-    }
-    _write_json(destination / "library_lock.json", lock)
-    return {
-        "schema": "methodology-publication-v1",
-        "library": str(destination),
-        "component_count": len(published),
-        "skipped": skipped,
-        "components": [
-            {"bundle_id": item["bundle_id"], "capability": item["capability"]}
-            for item in published
-        ],
-        "history_digest": lock["history_digest"],
-    }
+    })
+
+
+def _reviewed_bundle(root: Path, record: dict) -> tuple[dict, bytes]:
+    bundle_id = record["bundle_id"]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", bundle_id) or bundle_id in {".", ".."}:
+        raise RuntimeError("invalid published bundle ID")
+    folder = root / "components" / bundle_id
+    readme_path, metadata_path = folder / "README.md", folder / "component.json"
+    if any(path.is_symlink() for path in (folder.parent, folder, readme_path, metadata_path)):
+        raise RuntimeError(f"{bundle_id}: cannot merge linked components")
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    readme = readme_path.read_bytes()
+    if (record["review_verdict"] != "publish" or metadata["review"]["verdict"] != "publish"
+            or metadata["bundle_id"] != bundle_id or digest(metadata) != record["component_sha256"]
+            or hashlib.sha256(readme).hexdigest() != record["readme_sha256"]
+            or metadata["provenance"] != record["provenance"]):
+        raise RuntimeError(f"{bundle_id}: inconsistent published component or review")
+    return metadata, readme
+
+
+def merge_libraries(base: Path, addition: Path, destination: Path) -> dict[str, Any]:
+    """Build a fresh, verified snapshot without re-extracting or modifying either input."""
+    destination.mkdir(parents=True, exist_ok=False)
+    published, records, sources = [], [], []
+    held_out, used = set(), set()
+    seen = {}
+    for root in (base, addition):
+        verified = verify_library(root)
+        lock = json.loads((root / "library_lock.json").read_text(encoding="utf-8"))
+        by_id = {item["bundle_id"]: item for item in lock["components"]}
+        if len(by_id) != len(lock["components"]) or set(by_id) != set(verified["bundle_ids"]):
+            raise RuntimeError("library lock does not match published bundles")
+        held_out.update(lock["policy"]["held_out_projects"])
+        sources.append({"library_id": lock["library_id"], "history_digest": lock["history_digest"],
+                        "lock_sha256": _sha256(root / "library_lock.json")})
+        for original in verified["bundle_ids"]:
+            record = by_id[original]
+            metadata, readme = _reviewed_bundle(root, record)
+            # Preserve the original bundle on retry, even if the model changed its title.
+            provenance = metadata["provenance"]
+            task_ids = provenance["task_ids"]
+            if not task_ids:
+                raise RuntimeError(f"{original}: no source example")
+            if any(task in seen for task in task_ids):
+                if any(seen.get(task) != provenance for task in task_ids):
+                    raise RuntimeError(f"{original}: conflicting source provenance")
+                continue
+            for task in task_ids:
+                seen[task] = provenance
+            bundle_id = _bundle_id(original, used)
+            metadata["bundle_id"] = bundle_id
+            target = destination / "components" / bundle_id
+            _write_json(target / "component.json", metadata)
+            (target / "README.md").write_bytes(readme)
+            published.append(metadata)
+            records.append({**record, "bundle_id": bundle_id, "component_sha256": digest(metadata)})
+
+    _write_catalog(destination, sources[0]["library_id"], published, {
+        "sources": sources,
+        "history_digest": digest([item["history_digest"] for item in sources]),
+        "policy": {"publication_gate": "review verdict == publish", "held_out_projects": sorted(held_out)},
+        "components": records,
+    })
+    return verify_library(destination)
 
 
 def verify_library(destination: Path, *, history_root: Path | None = None) -> dict[str, Any]:
