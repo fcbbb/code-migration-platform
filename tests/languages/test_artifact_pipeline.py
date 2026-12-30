@@ -88,6 +88,33 @@ def test_review_object_search_scopes_do_not_block_artifact_validation(tmp_path):
     assert review["validation_dependencies"]["complete"] is True
 
 
+@pytest.mark.parametrize("ambiguous", [None, "reuse_interface", "case", "expected_paths"])
+def test_overloaded_references_must_select_an_id(tmp_path, ambiguous):
+    component, review, repository = fixture_component(tmp_path, "java")
+    artifact = component["artifact"]
+    file = artifact["files"][1]
+    file["content"] = file["content"].rsplit("}", 1)[0] + "static int add(int a) { return a; } }"
+    entry = artifact["entrypoints"][0]
+    name = entry["qualified_name"]
+    artifact["entrypoints"] = [
+        {**entry, "signature": "add(int, int)", "entrypoint_id": "pair"},
+        {**entry, "signature": "add(int)"},
+    ]
+    component["protocol_contract"]["reuse_interface"]["value"] = name if ambiguous == "reuse_interface" else "pair"
+    case = review["smoke_test"]["cases"][0]
+    case["entrypoint_id"] = name if ambiguous == "case" else "pair"
+    case["expected_paths"] = [{"entrypoint_id": name if ambiguous == "expected_paths" else "pair"}]
+    result = validate_artifact_component(component_id="addition", component=component, candidate_payload={},
+                                         repository=repository, agent_runner=None, review=review,
+                                         output_dir=tmp_path / "validation", executor=fake_executor)
+    if ambiguous:
+        assert result["status"] == "failed" and not result["case_results"], result
+        assert ("not a declared entrypoint" if ambiguous == "reuse_interface" else "ambiguous entrypoint") in result["reason"]
+    else:
+        assert result["status"] == "validated", result
+        assert [cap["case_ids"] for cap in result["entrypoint_capabilities"]] == [[case["case_id"]], []]
+
+
 def test_smoke_case_normalizes_explicit_backend_identity():
     _, case = example("python")
     explicit = {**case.to_json(), "language": "python", "backend_id": "python@1"}

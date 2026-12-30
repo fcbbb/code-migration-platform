@@ -18,7 +18,8 @@ class CppBackend(ArtifactSupport):
     backend_id = "cpp@1"
     capabilities = frozenset({"source", "lexical", "structure", "ancestry", "profile", "artifact",
                               "runtime", "publication", "task"})
-    extensions = frozenset({".cpp", ".cc", ".cxx", ".c", ".hpp", ".hh", ".hxx", ".h"})
+    source_extensions = (".cpp", ".cc", ".cxx", ".c")
+    extensions = frozenset({*source_extensions, ".hpp", ".hh", ".hxx", ".h"})
 
     def __init__(self, options=None):
         self.options = options or {}
@@ -113,16 +114,18 @@ class CppBackend(ArtifactSupport):
 
         root = self.repository or Path("/component-source")
         filename = str(root / file_id)
-        args = ["-x", "c++", f"-std={self.options.get('standard', 'c++17')}"]
+        is_c = file_id.endswith(".c")
+        args = ["-x", "c"] if is_c else ["-x", "c++", f"-std={self.options.get('standard', 'c++17')}"]
         if self.options.get("target"):
             args.append(f"--target={self.options['target']}")
         args += self.commands.get(file_id, [])
-        if standard:
+        if standard and not is_c:
             if standard not in {"c++11", "c++14", "c++17", "c++20", "c++23"}:
                 raise ValueError("unsupported C++ language standard")
             args.append("-std=" + standard)
         args += ["-I", str(root), "-I", str(root / "include")]
-        for pattern in ("/usr/include/c++/*", "/usr/include/*-linux-gnu/c++/*", "/usr/lib/gcc/*/*/include"):
+        patterns = [] if is_c else ["/usr/include/c++/*", "/usr/include/*-linux-gnu/c++/*"]
+        for pattern in (*patterns, "/usr/lib/gcc/*/*/include"):
             import glob
 
             for include in sorted(glob.glob(pattern)):
@@ -230,7 +233,9 @@ class CppBackend(ArtifactSupport):
     def runtime_flags(self, file_id):
         flags = self.commands.get(file_id)
         if flags is None:
-            variants = {tuple(value) for value in self.commands.values()}
+            # Never inherit C++ flags for a generated C file, or vice versa.
+            variants = {tuple(value) for path, value in self.commands.items()
+                        if path.endswith(".c") == file_id.endswith(".c")}
             if len(variants) > 1:
                 raise ValueError("C++ artifact must preserve source paths when compilation database flags differ")
             flags = list(next(iter(variants), ()))

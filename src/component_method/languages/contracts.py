@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from collections import Counter
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -253,6 +254,29 @@ class Entrypoint(JsonRecord):
         return cls(**payload)
 
 
+def normalize_entrypoints(entries: tuple[Entrypoint, ...]) -> tuple[Entrypoint, ...]:
+    """Disambiguate default IDs without renumbering overloads on reordering."""
+    counts = Counter(entry.qualified_name for entry in entries)
+    result = []
+    for entry in entries:
+        name = entry.qualified_name
+        # Some manifests spell out the default ID. Never rewrite a custom ID
+        # or invent a distinction between identical signatures.
+        if (counts[name] > 1 and entry.entrypoint_id == name
+                and isinstance(entry.signature, str) and entry.signature.strip()):
+            suffix = stable_digest(entry.signature.strip())[:16]
+            entry = replace(entry, metadata={**entry.metadata, "entrypoint_id": f"{name}#{suffix}"})
+        result.append(entry)
+    return tuple(result)
+
+
+def manifest_entrypoints(artifact: dict[str, Any]) -> tuple[Entrypoint, ...]:
+    """Read entrypoints even from a path-only manifest before files are loaded."""
+    entries = tuple(Entrypoint.from_json(row) for row in artifact.get("entrypoints") or []
+                    if isinstance(row, dict) and (row.get("qualified_name") or row.get("name") or row.get("symbol")))
+    return normalize_entrypoints(entries) if artifact.get("language") in {"cpp", "java"} else entries
+
+
 @dataclass(frozen=True)
 class ComponentArtifact(JsonRecord):
     schema: ClassVar[str] = "component-artifact-v2"
@@ -265,6 +289,8 @@ class ComponentArtifact(JsonRecord):
 
     def __post_init__(self) -> None:
         validate_files(self.files)
+        if self.language in {"cpp", "java"}:
+            object.__setattr__(self, "entrypoints", normalize_entrypoints(self.entrypoints))
         if not self.language or not self.backend_id.startswith(f"{self.language}@"):
             raise ValueError("artifact language and backend identity disagree")
 

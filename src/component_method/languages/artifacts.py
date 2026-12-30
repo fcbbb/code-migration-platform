@@ -18,6 +18,7 @@ class ArtifactSupport:
     def resolve_entrypoints(self, artifact, entrypoint_ids: set[str] | None = None):
         units = self.artifact_units(artifact)
         resolved = {}
+        seen_units = set()
         for entry in artifact.entrypoints:
             if entrypoint_ids is not None and entry.entrypoint_id not in entrypoint_ids:
                 continue
@@ -84,15 +85,20 @@ class ArtifactSupport:
                 raise ValueError(f"entrypoint must identify one definition: {entry.qualified_name} ({len(matches)} matches)")
             if entry.entrypoint_id in resolved:
                 raise ValueError("duplicate entrypoint; overloaded entrypoints require distinct identifiers")
+            if matches[0].unit_key in seen_units:
+                raise ValueError(f"duplicate entrypoint definition: {entry.qualified_name} {entry.signature}")
+            seen_units.add(matches[0].unit_key)
             resolved[entry.entrypoint_id] = matches[0]
         return resolved
 
     def canonical_entrypoint_id(self, artifact, value):
-        """Resolve either an entrypoint id or its qualified source name."""
-        for entry in artifact.entrypoints:
-            if value in {entry.entrypoint_id, entry.qualified_name}:
-                return entry.entrypoint_id
-        return None
+        """Prefer an exact ID; a source name is an alias only when unique."""
+        if any(entry.entrypoint_id == value for entry in artifact.entrypoints):
+            return value
+        matches = [entry.entrypoint_id for entry in artifact.entrypoints if entry.qualified_name == value]
+        if len(matches) > 1:
+            raise ValueError(f"ambiguous entrypoint {value!r}; use one of {matches}")
+        return matches[0] if matches else None
 
     def validate_entrypoints(self, artifact):
         try:

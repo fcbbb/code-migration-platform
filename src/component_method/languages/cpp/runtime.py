@@ -39,13 +39,13 @@ def prepare_smoke(backend, artifact, case, workspace):
         raise ValueError("artifact may not supply build commands or compiler flags")
     artifact_sources = [
         f for f in artifact.files
-        if f.role == "source" and f.path.endswith((".cpp", ".cc", ".cxx"))
+        if f.role == "source" and f.path.endswith(backend.source_extensions)
     ]
     artifact_source_keys = {(f.path, f.content) for f in artifact_sources}
     sources = [("/artifact/", f) for f in artifact_sources]
     sources += [
         ("/smoke/", f) for f in case.files
-        if f.path.endswith((".cpp", ".cc", ".cxx"))
+        if f.path.endswith(backend.source_extensions)
         and (f.path, f.content) not in artifact_source_keys
     ]
     if not sources:
@@ -61,13 +61,16 @@ def prepare_smoke(backend, artifact, case, workspace):
             # compilation database.  Use the standard include/standard flags
             # below rather than failing the smoke probe on differing variants.
             flags = []
+        is_c = source.path.endswith(".c")
+        compiler = "gcc" if is_c else "g++"
         selected_standard = artifact.runtime.get("standard") or backend.options.get("standard")
-        standard_flags = ["-std=" + standard] if selected_standard or not any(f.startswith("-std=") for f in flags) else []
+        if not is_c and (selected_standard or not any(f.startswith("-std=") for f in flags)):
+            flags = [*flags, "-std=" + standard]
         target = f"/work/source-{index}.o"
         # Repository compile_commands often define NDEBUG.  Smoke cases use
         # assert() as their observable behaviour, so keep assertions enabled
         # even when the original build was a release build.
-        commands.append(["g++", *flags, *standard_flags, "-UNDEBUG", "-O0", "-g", "-fno-inline",
+        commands.append([compiler, *flags, "-UNDEBUG", "-O0", "-g", "-fno-inline",
                          "-finstrument-functions", "-fno-pie",
                          "-I/artifact", "-I/artifact/include",
                          "-I/repository", "-I/repository/include",

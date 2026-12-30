@@ -6,6 +6,7 @@ from pathlib import Path
 import os
 from typing import Any
 
+from component_method.languages.contracts import manifest_entrypoints
 from component_method.runtime_paths import release_root
 from component_method.workflow.json_io import load_json, write_json
 
@@ -27,26 +28,17 @@ def _declared_entrypoints(component: dict[str, Any]) -> set[str]:
     The historical contract stores entrypoints on the component; a
     component-artifact-v2 draft declares them inside its artifact instead.
     """
-    names = {
+    artifact = component.get("artifact")
+    extraction = component.get("agent_extraction") or component.get("extraction")
+    if not isinstance(artifact, dict) and isinstance(extraction, dict):
+        artifact = extraction.get("artifact")
+    if isinstance(artifact, dict):
+        return {entry.entrypoint_id for entry in manifest_entrypoints(artifact)}
+    return {
         entry.get("name")
         for entry in component.get("entrypoints", []) or []
         if isinstance(entry, dict)
     }
-    artifact = component.get("artifact")
-    extraction = component.get("extraction")
-    if not isinstance(artifact, dict) and isinstance(extraction, dict):
-        artifact = extraction.get("artifact")
-    if isinstance(artifact, dict):
-        for entry in artifact.get("entrypoints", []) or []:
-            if isinstance(entry, dict):
-                names.update(
-                    value for value in (
-                        entry.get("entrypoint_id"),
-                        entry.get("qualified_name"),
-                        entry.get("name"),
-                    ) if isinstance(value, str) and value
-                )
-    return names
 
 
 def validate_protocol_contracts(

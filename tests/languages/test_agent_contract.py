@@ -72,6 +72,8 @@ def test_extraction_prompt_renders_the_schema_the_validator_requires():
         assert f'"{field}"' in prompt
     assert set(component["protocol_contract"]) == set(PROTOCOL_CONTRACT_FIELDS)
     assert component["artifact"]["files"][0]["role"] == "header|source|smoke"
+    assert "entrypoint_id" in component["artifact"]["entrypoints"][0]
+    assert "overloaded" in prompt and "distinct entrypoint_id" in prompt
 
 
 def test_submission_checker_uses_the_same_protocol_fields():

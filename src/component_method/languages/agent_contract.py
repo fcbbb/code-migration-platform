@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from component_method.languages.contracts import manifest_entrypoints
 from component_method.source_text import read_source
 
 EXTRACTION_STATUSES = ("ready", "no_component", "uncertain")
@@ -104,6 +105,7 @@ def extraction_output_schema(backend) -> dict[str, Any]:
                     "role": "header|source|smoke",
                 }],
                 "entrypoints": [{
+                    "entrypoint_id": "unique within the artifact; use a distinct ID for each overload",
                     "kind": "language unit kind, e.g. function or class",
                     "qualified_name": "declared symbol including its namespace/class",
                     "signature": "exact source signature",
@@ -259,6 +261,10 @@ def annotate_component_members(component: Any, backend, repository_root: Path) -
         return component
     annotated = deepcopy(component)
     target = _record_of(annotated)
+    artifact = target.get("artifact")
+    if isinstance(artifact, dict):
+        for row, entry in zip(artifact.get("entrypoints", []), manifest_entrypoints(artifact)):
+            row["entrypoint_id"] = entry.entrypoint_id
     cache: dict[str, list[Any]] = {}
     for row in target.get("members", []):
         if not isinstance(row, dict):
@@ -345,15 +351,8 @@ def _declared_entrypoint_ids(component: Any) -> set[str]:
     artifact = record.get("artifact")
     if not isinstance(artifact, dict):
         return set()
-    names: set[str] = set()
-    for entry in artifact.get("entrypoints") or []:
-        if not isinstance(entry, dict):
-            continue
-        for field in ("entrypoint_id", "id", "qualified_name", "name"):
-            value = entry.get(field)
-            if isinstance(value, str) and value.strip():
-                names.add(value.strip())
-    return names
+    return {name for entry in manifest_entrypoints(artifact)
+            for name in (entry.entrypoint_id, entry.qualified_name)}
 
 
 def _normalize_smoke_cases(review: dict[str, Any], component: Any) -> dict[str, Any]:

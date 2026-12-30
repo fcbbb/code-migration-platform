@@ -203,7 +203,7 @@ def validate_artifact_component(*, component_id, component, candidate_payload, r
         plan = review.get("smoke_test", {})
         if plan.get("status") != "ready" or not plan.get("cases"):
             raise ValueError("review has no grounded smoke cases")
-        seen, covered, entry_cases = set(), set(), {}
+        seen, entry_cases, case_ids = set(), {}, {}
         for value in plan["cases"]:
             case = SmokeCase.from_json(value)
             for field in ("language", "backend_id"):
@@ -215,13 +215,18 @@ def validate_artifact_component(*, component_id, component, candidate_payload, r
             canonical = backend.canonical_entrypoint_id(artifact, case.entrypoint_id)
             if canonical is None:
                 raise ValueError("smoke case names an undeclared entrypoint")
-            expected = tuple(
-                ({**item, "entrypoint_id": backend.canonical_entrypoint_id(artifact, item["entrypoint_id"])
-                  or item["entrypoint_id"]}
-                 if isinstance(item, dict) and isinstance(item.get("entrypoint_id"), str) else item)
-                for item in case.expected_paths
-            )
-            case = replace(case, entrypoint_id=canonical, expected_paths=expected)
+            expected = []
+            required = {canonical}
+            for item in case.expected_paths:
+                if not isinstance(item, dict) or set(item) != {"entrypoint_id"}:
+                    raise ValueError("expected paths must identify declared entrypoints")
+                target = backend.canonical_entrypoint_id(artifact, item["entrypoint_id"])
+                if target is None:
+                    raise ValueError("expected paths must identify declared entrypoints")
+                required.add(target)
+                expected.append({"entrypoint_id": target})
+            case = replace(case, entrypoint_id=canonical, expected_paths=tuple(expected))
+            case_ids.setdefault(canonical, []).append(case.case_id)
             check_citations(case.sources, repository.resolved_root(), artifact)
             try:
                 invocation = replace(backend.prepare_smoke(artifact, case, output_dir / "cases" / case.case_id),
@@ -242,14 +247,7 @@ def validate_artifact_component(*, component_id, component, candidate_payload, r
             process, environment = executor(invocation, output_dir / "cases" / case.case_id, repository)
             observations = backend.parse_observations(invocation, process)
             executed = {o.entrypoint_id for o in observations if o.executed}
-            required = {case.entrypoint_id}
-            for expected in case.expected_paths:
-                if set(expected) != {"entrypoint_id"}:
-                    raise ValueError("expected paths must identify declared entrypoints")
-                required.add(expected["entrypoint_id"])
             passed = required <= executed and process.returncode == 0 and not process.timed_out
-            if passed:
-                covered.add(case.entrypoint_id)
             entry_cases.setdefault(case.entrypoint_id, []).append(passed)
             result["case_results"][case.case_id] = {
                 "status": "validated" if passed else "failed", "observations": [o.to_json() for o in observations],
@@ -259,8 +257,7 @@ def validate_artifact_component(*, component_id, component, candidate_payload, r
         result["entrypoint_capabilities"] = [
             {"entrypoint": e.entrypoint_id, "signature": e.signature,
              "validation_status": "validated" if e.entrypoint_id in covered else "unverified",
-             "availability": "implemented", "case_ids": [v["case_id"] for v in plan["cases"]
-                                                         if v["entrypoint_id"] == e.entrypoint_id]}
+             "availability": "implemented", "case_ids": case_ids.get(e.entrypoint_id, [])}
             for e in artifact.entrypoints]
         result["status"] = "validated" if covered else "failed"
         result["component_sha256"] = stable_digest(component)

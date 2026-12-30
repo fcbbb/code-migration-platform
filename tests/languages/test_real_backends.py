@@ -145,6 +145,10 @@ def test_overloads_have_distinct_runtime_evidence(language, tmp_path):
     units = [u for u in backend.artifact_units(artifact) if u.file_id == item.path
              and u.qualified_name == artifact.entrypoints[0].qualified_name]
     assert len(units) == 2
+    implicit = tuple(replace(artifact.entrypoints[0], signature=u.signature) for u in units)
+    overloaded = replace(artifact, entrypoints=implicit)
+    assert len(backend.resolve_entrypoints(overloaded)) == 2
+    assert ComponentArtifact.from_json(overloaded.to_json()) == overloaded
     entries = tuple(replace(artifact.entrypoints[0], signature=u.signature,
                             metadata={"entrypoint_id": "double" if "double" in u.signature else "integer"}) for u in units)
     artifact = replace(artifact, entrypoints=entries)
