@@ -493,6 +493,10 @@ class DshHeadlessBackend:
 
             def read_stdout() -> None:
                 nonlocal observed_step
+                # Publish only counters, never tool arguments, responses or model text.
+                live = os.getenv('COMPONENT_DSH_WEB_RUNTIME') == '1'
+                counters = {'steps': 0, 'calls': 0, 'returns': 0}
+                live_path = request.output_dir / 'agent-progress.json'
                 assert process.stdout is not None
                 for line in process.stdout:
                     stdout_lines.append(line)
@@ -500,6 +504,22 @@ class DshHeadlessBackend:
                         event = json.loads(line)
                     except json.JSONDecodeError:
                         continue
+                    if not isinstance(event, dict):
+                        continue
+                    if live and event.get('type') in ('session', 'tool_call', 'tool_result', 'status'):
+                        kind = event['type']
+                        if kind == 'tool_call':
+                            counters['calls'] += 1
+                        elif kind == 'tool_result':
+                            counters['returns'] += 1
+                        elif kind == 'status' and event.get('phase') == 'step_end':
+                            counters['steps'] += 1
+                        try:
+                            tmp = live_path.with_suffix('.tmp')
+                            tmp.write_text(json.dumps(counters), encoding='utf-8')
+                            tmp.replace(live_path)
+                        except OSError:
+                            live = False  # Monitoring must not interrupt stdout draining.
                     if event.get("type") == "status" and event.get("phase") == "step_end":
                         step = event.get("step")
                         if isinstance(step, int) and not isinstance(step, bool):

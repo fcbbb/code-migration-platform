@@ -286,7 +286,7 @@ class CppBackend(ArtifactSupport):
                 self._parse(file_id, source).diagnostics if d.severity >= 3]
 
     def loading_instructions(self, artifact):
-        return "Add this component's include directory to the existing C++ build and compile its source files with the repository toolchain."
+        return "将组件的 include 目录加入 C++ 构建配置，使用项目原有工具链编译组件源码。"
 
     def bundle_environment(self, bundle):
         return {"CPLUS_INCLUDE_PATH": str(bundle / "include") + ":" + str(bundle), "COMPONENT_BUNDLE": str(bundle)}

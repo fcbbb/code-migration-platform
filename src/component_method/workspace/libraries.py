@@ -57,6 +57,11 @@ def activate_increment(ws: WorkspaceContext, scenario: str, version: str, additi
             result = merge_libraries(base, addition, target)
         if not result['component_count']:
             raise RuntimeError('增量发布为空，保留旧版本')
+        # Compare with the actual locked base, not the version a task started with.
+        previous = set() if base is None else {
+            item['bundle_id'] for item in load_json(base / 'manifest.json')['components']
+        }
+        result['added_ids'] = [key for key in result['bundle_ids'] if key not in previous]
         _replace_current(root, version)
         return result
 

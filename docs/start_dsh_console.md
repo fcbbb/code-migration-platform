@@ -1,6 +1,6 @@
 # 从零启动 DSH Web 控制台
 
-本文从一台干净的机器开始，启动本项目的 DSH Web UI（含“共性组件”页面）。
+本文从一台干净的机器开始，启动本项目的 DSH Web UI（含“组件中心”页面）。
 只启动 UI 不需要 Docker 和模型；要真正跑任务才需要 Docker、任务镜像和模型凭证。
 
 ---
@@ -171,8 +171,8 @@ export DSH_TELEMETRY_MODE=DISABLED
 ## 6. 打开 UI 后怎么用
 
 1. 浏览器打开启动日志里的 token URL；
-2. 左侧栏会有一条 **“共性组件”**，和“组件”“自动化”等入口并列；
-3. 点击“共性组件”，右侧主内容区切换为中文的共性组件管理页；
+2. 左侧栏会有一条 **“组件中心”**，和“组件”“自动化”等入口并列；
+3. 点击“组件中心”，右侧主内容区切换为中文的组件中心；
 4. 页面会展示：
 
    ```text
@@ -185,7 +185,7 @@ export DSH_TELEMETRY_MODE=DISABLED
    - 用“全部能力”下拉框过滤；
    - 点击组件，在右侧查看适用场景、边界、验证方式、映射规则、语义变化、
      注意事项、使用步骤、来源、审核、证据和 README；
-6. 设置页 → **共性组件** 可以看到：
+6. 设置页 → **组件中心** 可以看到：
    - Node/DSH 版本；
    - release root / run root / method root。
 
@@ -201,7 +201,7 @@ export DSH_TELEMETRY_MODE=DISABLED
 
 ## 7. 先创建并发布组件（可选）
 
-“共性组件”页面只展示已经发布到
+“组件中心”页面只展示已经发布到
 `outputs/full_library/manifest.json` 的组件。第一次使用可以先准备一个任务：
 
 ```bash
@@ -220,7 +220,7 @@ python -m component_method.workflow.run_batch \
   --no-report
 ```
 
-完成后回到“共性组件”页面点“刷新”。
+完成后回到“组件中心”页面点“刷新”。
 
 真正跑 `retrieval` / `task` 时需要：
 
@@ -294,7 +294,7 @@ cd dsh && npm ci && npm run build && cd ..
 
 必须使用启动时打印的 **带 token 的完整 URL**；token 会设置 cookie。
 
-### “共性组件”页面为空
+### “组件中心”页面为空
 
 检查运行根目录和已发布的组件库：
 
@@ -355,5 +355,5 @@ src/component_method/web_profile.py     # profile 准备
 tools/start_dsh_console.sh              # 一键启动
 tools/verify_dsh_console.py             # 无模型验收
 ../.dsh-home/                      # UI 自己的 DSH_HOME（含平台配置）
-../workspaces/default/.agent/tasks/                             # 共性组件页面读取的任务目录
+../workspaces/default/.agent/tasks/                             # 组件中心页面读取的任务目录
 ```

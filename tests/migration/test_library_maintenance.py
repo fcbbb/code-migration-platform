@@ -54,6 +54,27 @@ def current(ws):
     return folder / 'versions' / load_json(folder / 'current.json')['version']
 
 
+def test_manual_progress_tracks_scan_publication_and_failure(workspace, monkeypatch):
+    ws = workspace
+    example(ws, 'seed', 'File lifecycle', initial=True)
+    runs = ws.path('.agent', 'migration', 'demo', 'runs')
+    scan = flow.extract(ws, 'demo', 'examples', True)
+    assert load_json(runs / scan['run_id'] / 'progress.json')['status'] == 'scanned'
+    result = flow.extract(ws, 'demo', 'examples', False)
+    published = load_json(runs / result['run_id'] / 'progress.json')
+    assert published['status'] == 'published' and published['published_count'] == 1
+
+    def fail(args):
+        assert any(load_json(p)['status'] == 'running' for p in runs.glob('*/progress.json'))
+        raise RuntimeError('review unavailable')
+
+    monkeypatch.setattr(pipeline, 'run', fail)
+    with pytest.raises(RuntimeError, match='review unavailable'):
+        flow.extract(ws, 'demo', 'examples', False)
+    assert sorted(load_json(p)['status'] for p in runs.glob('*/progress.json')) == ['failed', 'published', 'scanned']
+    assert current(ws).name == result['run_id']
+
+
 def test_maintenance_extends_published_library_without_reextracting_prior_cases(workspace):
     ws = workspace
     for i in range(3):
@@ -66,6 +87,7 @@ def test_maintenance_extends_published_library_without_reextracting_prior_cases(
     example(ws, 'case2', 'Buffer allocation')
     first = flow.maintenance(ws, 'demo', 'case1')
     assert first['component_count'] == 4
+    assert first['added_ids'] == ['file-lifecycle-0-2']
     assert flow.maintenance(ws, 'demo', 'case1') == first
     runs = ws.path('.agent', 'migration', 'demo', 'runs')
     assert load_json(runs / first['version'] / 'run_manifest.json')['task_ids'] == ['case1']
@@ -84,6 +106,7 @@ def test_maintenance_extends_published_library_without_reextracting_prior_cases(
     # Replay after a crash between activation and writing maintenance.json.
     retry = activate_increment(ws, 'demo', 'retry', runs / first['version'] / 'addition')
     assert retry['bundle_ids'] == ids
+    assert retry['added_ids'] == []
     second = flow.maintenance(ws, 'demo', 'case2')
     assert second['component_count'] == 5
     assert load_json(runs / second['version'] / 'run_manifest.json')['task_ids'] == ['case2']

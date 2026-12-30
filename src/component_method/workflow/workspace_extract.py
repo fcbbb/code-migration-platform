@@ -175,6 +175,8 @@ def run(root: Path, project: str, languages: list[str] | None, scan_only: bool) 
     tasks.mkdir(parents=True, exist_ok=True)
     prefix = re.sub(r'[^a-zA-Z0-9_-]', '_', project)[:48]
     task = Path(tempfile.mkdtemp(prefix=f'source-{prefix}-', dir=tasks))
+    summary = {'project': project, 'task_id': task.name, 'status': 'scanning'}
+    write_json(task / 'summary.json', summary)
     try:
         summary = scan(source, task, languages, excludes=workspace.scan_excludes(source), reuse=not scan_only)
         if not summary['packets']:
@@ -182,12 +184,13 @@ def run(root: Path, project: str, languages: list[str] | None, scan_only: bool) 
         elif scan_only:
             summary.update(status='scanned')
         else:
+            write_json(task / 'summary.json', dict(summary, status='extracting'))
             print(json.dumps(summary, ensure_ascii=False), flush=True)
             summary = extract(task, summary, project=source)
             if summary.get('status') == 'published' and not summary['validation_failures']:
                 summary['published_library'] = str(publish_general(workspace, project, task))
     except Exception as exc:
-        write_json(task / 'summary.json', {'status': 'failed', 'project': project, 'error': type(exc).__name__})
+        write_json(task / 'summary.json', dict(summary, status='failed', error=type(exc).__name__))
         raise
     write_json(task / 'summary.json', summary)
     return summary

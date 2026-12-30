@@ -11,9 +11,10 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { activity, componentSources, migrationDiff, processEvidence, readingNotes, runDetail, scanEvidence } from "./activity.js";
 import { sharedRoot, meepoRuns, inspectWorkspace, publishedLibrary, localPath, registerWorkspaceTools, sessionWorkspace } from "./workspace.js";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   createWriteStream,
   mkdirSync,
@@ -348,12 +349,17 @@ function componentRows(taskId, directory, library = join(directory, "outputs", "
     rows.push({
       taskId,
       bundleId: id,
+      displayKey: createHash('sha256').update(JSON.stringify([library, id, metadata || record])).digest('hex'),
       title: metadata?.title || metadata?.name || record.title || id,
       kind: metadata?.kind || record.kind || null,
       capability: metadata?.capability || metadata?.protocol_contract?.capability_family || record.capability || null,
       language: metadata?.language || record.language || null,
       summary: shortText(metadata?.summary || record.summary || ""),
-      whenToUse: shortText(metadata?.when_to_use || ""),
+      whenToUse: shortText(metadata?.when_to_use || metadata?.protocol_contract?.extension_trigger),
+      rules: metadata?.mapping_rules?.length || 0,
+      entrypoints: Array.isArray(metadata?.entrypoints) ? metadata.entrypoints.map(e => e?.qualified_name || e?.name).filter(Boolean) : [],
+      verified: Array.isArray(metadata?.entrypoints) ? metadata.entrypoints.filter(e => e?.validation_status === 'validated').length : 0,
+      sources: [...new Set((Array.isArray(metadata?.evidence) ? metadata.evidence : []).map(e => e?.file_id).filter(Boolean))],
       selected: selected.has(id) || selected.has(record.component_id),
       published: record.__published === true,
       readme: record.readme || record.library || null,
@@ -395,12 +401,16 @@ function allComponents() {
           const taskId = `${prefix}${kind}:${name}`;
           const library = publishedLibrary(store, kind, name);
           const components = componentRows(taskId, null, library);
+          if (kind === 'migration' && !isFile(join(library, 'library_lock.json'))) {
+            for (const row of components) row.missingLock = true;
+          }
           groups.push({ taskId, count: components.length, published: true });
           rows.push(...components);
         }
       }
     }
   }
+  if (root) readingNotes(root, rows);
   return {
     runRoot: runRoot(),
     codemeepoConfigs: info?.codemeepoConfigs || [],
@@ -456,6 +466,7 @@ function componentDetail(taskId, bundleId) {
     published,
     record,
     metadata,
+    sources: root ? componentSources(library, id, publishedRecord) : [],
     readme: { path: readmePath, content: readme, truncated: readmeTruncated },
   };
 }
@@ -650,6 +661,21 @@ function dispatch(req, res, pathname) {
     return run === undefined
       ? sendJson(res, 404, { error: "run not found" })
       : sendJson(res, 200, run);
+  }
+  if (req.method === "GET" && parts[0] === "activity") {
+    const root = workspaceScope.getStore();
+    if (!root) return sendJson(res, 400, { error: "请先打开工作区会话" });
+    res.setHeader("Cache-Control", "no-store");
+    let payload;
+    if (parts.length === 1) payload = activity(root);
+    else if (parts.length === 2 && parts[1] === "versions") payload = activity(root, true);
+    else if (parts.length === 3 && parts[1] === 'scans') payload = scanEvidence(root, parts[2]);
+    else if (parts[1] === 'process' && (parts.length === 3 || parts.length === 4)) {
+      payload = processEvidence(root, parts[2], parts.length === 4 ? decodeURIComponent(parts[3]) : undefined);
+    }
+    else if (parts.length === 2) payload = runDetail(root, parts[1]);
+    else if (parts.length === 4 && parts[2] === "diff") payload = migrationDiff(root, parts[1], parts[3]);
+    return payload ? sendJson(res, 200, payload) : sendJson(res, 404, { error: "找不到这条运行记录或文件" });
   }
   if (req.method === "GET" && parts[0] === "components" && parts.length === 1) {
     return sendJson(res, 200, allComponents());

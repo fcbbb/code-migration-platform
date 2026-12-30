@@ -220,7 +220,7 @@ class PythonBackend(ArtifactSupport):
         return []
 
     def loading_instructions(self, artifact):
-        return "Add the component root to the existing Python import path and import the declared modules and symbols."
+        return "将组件根目录加入 Python 的模块搜索路径，再导入声明的模块和符号。"
 
     def bundle_environment(self, bundle):
         return {"PYTHONPATH": str(bundle), "COMPONENT_BUNDLE": str(bundle)}

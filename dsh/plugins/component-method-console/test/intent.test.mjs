@@ -25,16 +25,27 @@ function setup(t) {
 test('ambiguous extraction waits for a choice rather than trying either pipeline', async t => {
   const { jobs, call } = setup(t);
   for (const name of ['component_extract', 'migration_extract', 'migration_run']) {
-    await assert.rejects(call('对工作仓库提取共性组件', name), /普通源码组件还是迁移共性组件/);
+    await assert.rejects(call('对工作仓库提取组件', name), /共性组件.*迁移组件/);
+    await assert.rejects(call('抽取共性组件和迁移组件', name), /共性组件.*迁移组件/);
   }
   assert.equal(jobs.length, 0);
-  await call('普通组件', 'component_extract');
+  await call('共性组件', 'component_extract');
   assert.equal(jobs[0].info.project, 'demo');
+});
+
+test('共性组件 selects source extraction without a type clarification', async t => {
+  const { jobs, call } = setup(t);
+  const prompt = '帮我从 demo 中抽取共性组件。';
+  await call(prompt, 'component_extract');
+  for (const tool of ['migration_extract', 'migration_run']) {
+    await assert.rejects(call(prompt, tool), /只能使用 component_extract/);
+  }
+  assert.equal(jobs.length, 1);
 });
 
 test('migration extraction never falls back to general extraction or project migration', async t => {
   const { root, jobs, call } = setup(t);
-  const prompt = '请提取迁移共性组件';
+  const prompt = '请提取迁移组件';
   for (const name of ['component_extract', 'migration_run']) {
     await assert.rejects(call(prompt, name), /只能使用 migration_extract/);
   }

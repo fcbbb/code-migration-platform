@@ -87,7 +87,7 @@ test('terminal checks the human prompt before offering an unrelated job for conf
   const home = workspace(t);
   const { requests, url } = await provider(t, [call('component_extract', {}),
     call('migration_run', { scenario: 'port' }), { content: '请提供迁移案例' }]);
-  await chat(home, ['提取迁移共性组件', '/exit'],
+  await chat(home, ['提取迁移组件', '/exit'],
     { OPENAI_API_BASE: url, MODEL_NAME: 'mock', OPENAI_API_KEY: 'test-key' });
   for (const req of requests.slice(1)) assert.match(req.messages.at(-1).content, /只能使用 migration_extract/);
   assert.deepEqual(readdirSync(join(home, 'default')), []);

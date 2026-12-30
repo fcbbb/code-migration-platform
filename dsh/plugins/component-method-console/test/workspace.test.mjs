@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -49,6 +50,162 @@ test('session scoped lists, details and discovery do not fall back to the global
   await assert.rejects(call('a', 'migration_extract', { scenario: '../b' }), /未知迁移场景/);
   symlinkSync(a, join(b, '.agent'));
   assert.equal((await get('b')).statusCode, 500);
+});
+
+test('component cards expose verified entrypoints and preview only manifest sources', async t => {
+  const { a, get } = setup(t);
+  const dir = join(a, 'libraries/general/shop');
+  mkdirSync(join(dir, 'components/item'), { recursive: true });
+  mkdirSync(join(dir, 'audit'));
+  const files = ['components/item/main.py', 'components/item/link.py', 'audit/not-source.py'];
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ components: [{
+    bundle_id: 'item', component_root: 'components/item', audit_file: 'audit/item.json', files,
+  }] }));
+  writeFileSync(join(dir, 'audit/item.json'), JSON.stringify({
+    name: '请求重试', language: 'python', evidence: [{file_id: 'src/api.py'}],
+    entrypoints: [{ qualified_name: 'retry', validation_status: 'validated' }, { name: 'other' }],
+  }));
+  writeFileSync(join(dir, files[0]), 'def retry(): pass');
+  writeFileSync(join(dir, files[2]), 'unrelated');
+  symlinkSync(join(dir, files[2]), join(dir, files[1]));
+  const [card] = (await get('a')).data.components;
+  assert.equal(card.verified, 1);
+  assert.deepEqual(card.entrypoints, ['retry', 'other']);
+  assert.deepEqual(card.sources, ['src/api.py']);
+  const detail = (await get('a', 'components/general%3Ashop/item')).data;
+  assert.deepEqual(detail.sources, [{ name: 'main.py', content: 'def retry(): pass' }]);
+});
+
+test('process evidence shows observed intermediate stages without exposing raw tool data', async t => {
+  const { a, get } = setup(t);
+  const put = (path, data) => {
+    mkdirSync(join(a, path, '..'), { recursive: true });
+    writeFileSync(join(a, path), JSON.stringify(data));
+  };
+  const live = { steps: 2, calls: 3, returns: 2, input: 'private', result: 'private' };
+  const read = async path => {
+    const response = await get('a', `activity/process/${path}`);
+    assert.equal(response.statusCode, 200);
+    assert.doesNotMatch(JSON.stringify(response.data), /private/);
+    assert.equal((await get('b', `activity/process/${path}`)).statusCode, 404);
+    return response.data.entries.map(r => [r.label, r.detail].join(' ')).join('\n');
+  };
+  const source = '.agent/tasks/source-demo-1';
+  put(`${source}/summary.json`, { project: 'demo', status: 'extracting' });
+  put(`${source}/runs/build/extraction/a/agent-progress.json`, live);
+  assert.match(await read('source-demo-1'), /抽取组件.*工具调用 3 次，返回 2 次/);
+  put(`${source}/runs/build/components/a/example/initial/validation.json`, { status: 'failed', case_results: [{}] });
+  assert.match(await read('source-demo-1'), /组件验证未通过.*1 个测试记录/);
+  const id = 'a'.repeat(32), base = `.agent/migration/port/runs/${id}`;
+  put(`${base}/scan.json`, { example_count: 2 });
+  put(`${base}/extract/example/agent-progress.json`, live);
+  put(`${base}/reviews/example/review.json`, { verdict: 'rework', review: 'private' });
+  assert.match(await read(`${id}/port`), /首轮审核.*要求修订/);
+  const task = `.agent/tasks/${id}`, check = 'b'.repeat(32);
+  put(`${task}/status.json`, { run_id: id, scenario: 'port', task: 'app', status: 'running' });
+  put(`${task}/task.json`, { strategy: 'component_assisted' });
+  put(`${task}/agent/agent-progress.json`, live);
+  assert.match(await read(id), /执行项目迁移.*已结束 2 步/);
+  mkdirSync(join(a, task, 'checks', check), { recursive: true });
+  assert.match(await read(id), /尚未读取到验证报告/);
+  put(`reports/migrations/port/app/${id}/checks/${check}/report.json`, { run_id: id, check_id: check, status: 'passed' });
+  assert.match(await read(id), /独立验证 通过/);
+});
+
+test('migration extraction distinguishes case scan, rule review, failure and active publication', async t => {
+  const { a, get } = setup(t);
+  const id = 'a'.repeat(32), base = join(a, '.agent/migration/port/runs', id);
+  const put = (path, data) => {
+    mkdirSync(join(base, path, '..'), { recursive: true });
+    writeFileSync(join(base, path), JSON.stringify(data));
+  };
+  const row = async () => (await get('a', 'activity')).data.scans[0];
+  put('scan.json', { example_count: 1, examples: [{ task_id: 'pair' }] });
+  put('../scan.json', { run_id: id });
+  assert.equal((await row()).status, 'scanned');
+  put('progress.json', { status: 'running' });
+  put('run_manifest.json', { status: 'completed' });
+  put('extract/summary.json', { succeeded: 1 });
+  put('reviews/summary.json', { reviewed_count: 2, verdict_counts: { rework: 1 } });
+  const pending = await row();
+  assert.equal(pending.status, 'running');
+  assert.deepEqual(pending.cases, ['pair']);
+  assert.deepEqual([pending.extracted, pending.reviewed, pending.rework, pending.published], [1, 2, 1, undefined]);
+  put('progress.json', { status: 'failed' });
+  assert.equal((await row()).status, 'failed');
+  put('progress.json', { status: 'published', published_count: 2 });
+  assert.equal((await row()).published, 2);
+  assert.equal((await row()).active, false);
+  mkdirSync(join(a, 'libraries/migration/port'), { recursive: true });
+  writeFileSync(join(a, 'libraries/migration/port/current.json'), JSON.stringify({ version: id }));
+  assert.equal((await row()).active, true);
+  assert.deepEqual((await get('b', 'activity')).data.scans, []);
+});
+
+test('offline rehearsal is isolated from production, preserves failures and shows only a scoped diff', async t => {
+  const { a, get } = setup(t);
+  const id = 'replay-' + '2'.repeat(32);
+  const root = join(a, '.agent/replays', id);
+  mkdirSync(join(root, 'after'), { recursive: true });
+  writeFileSync(join(root, 'after/main.cpp'), 'demo');
+  writeFileSync(join(root, 'report.json'), JSON.stringify({ format: 'offline-replay-v1', id,
+    scenario: 'demo', task: 'sample', title: '示例', scope: 'CPU only', returncode: 1 }));
+  writeFileSync(join(root, 'snapshot.json'), JSON.stringify({ before: {}, after: {
+    'main.cpp': createHash('sha256').update('demo').digest('hex') } }));
+  const [row] = (await get('a', 'activity')).data.runs;
+  assert.equal(row.status, 'local_failed');
+  assert.equal(row.mode, 'replay');
+  assert.equal((await get('a', `activity/${id}`)).data.scope, 'CPU only');
+  assert.equal((await get('a', `activity/${id}/diff/0`)).data.chunks[0].value, 'demo');
+  assert.equal((await get('b', `activity/${id}`)).statusCode, 404);
+  assert.deepEqual((await get('a', 'tasks')).data.tasks, []);
+});
+
+test('activity reads scoped snapshots, real check status, incremental versions and scan evidence', async t => {
+  const { a, get } = setup(t);
+  const id = '1'.repeat(32), path = `activity/${id}`, task = `.agent/tasks/${id}`;
+  const write = (file, data) => {
+    mkdirSync(join(a, file, '..'), { recursive: true });
+    writeFileSync(join(a, file), typeof data === 'string' ? data : JSON.stringify(data));
+  };
+  const sha = s => createHash('sha256').update(s).digest('hex');
+  const base = `migrations/port/demo/${id}`;
+  write(`${task}/status.json`, { run_id: id, task: 'demo', scenario: 'port', status: 'failed' });
+  write(`${task}/task.json`, { strategy: 'component_assisted', version: 'v1', mode: 'batch' });
+  write(`${task}/migration-plan.json`, [['a.py'], ['b.py']]);
+  write(`${task}/checkpoint.json`, { completed: 2 });
+  write(`${task}/before/a.py`, 'old\n');
+  write(`results/${base}/a.py`, 'new\n');
+  write(`results/${base}/b.py`, 'added\n');
+  write(`${task}/before/c.py`, 'deleted\n');
+  write(`${task}/snapshot.json`, { before: { 'a.py': sha('old\n'), 'c.py': sha('deleted\n') },
+    after: { 'a.py': sha('new\n'), 'b.py': sha('added\n') } });
+  write(`reports/${base}/run.json`, { latest_check: 'last', result: `results/${base}` });
+  write(`reports/${base}/checks/last/report.json`, { status: 'failed', command: 'pytest', process: { returncode: 1, stderr: 'failed' } });
+  assert.equal((await get('b', path)).statusCode, 404);
+  assert.equal((await get('b', `${path}/diff/0`)).statusCode, 404);
+  assert.equal((await get('a', 'activity')).data.runs[0].strategy, 'component_assisted');
+  const detail = (await get('a', path)).data;
+  assert.equal(detail.checkStatus, 'failed');
+  assert.equal(detail.totalBatches, 2);
+  assert.equal(detail.returncode, 1);
+  assert.deepEqual(detail.files.map(f => f.change), ['modified', 'added', 'deleted']);
+  assert.equal((await get('a', `${path}/diff/0`)).data.chunks[0].removed, true);
+  assert.equal((await get('a', `${path}/diff/1`)).data.chunks[0].added, true);
+  assert.equal((await get('a', `${path}/diff/2`)).data.chunks[0].value, 'deleted\n');
+  assert.equal((await get('a', `${path}/diff/3`)).statusCode, 404);
+  write(`results/${base}/a.py`, 'changed externally');
+  assert.match((await get('a', `${path}/diff/0`)).data.message, /已变化/);
+  write(`${task}/maintenance.json`, { status: 'completed', version: 'v2', added_ids: ['new'] });
+  write('libraries/migration/port/current.json', { version: 'v2' });
+  write('libraries/migration/port/versions/v2/manifest.json', { components: [{bundle_id: 'old'}, {bundle_id: 'new', title: '新增规则'}] });
+  const version = (await get('a', 'activity/versions')).data.versions[0];
+  assert.equal(version.current, true);
+  assert.deepEqual(version.added, [{ id: 'new', title: '新增规则' }]);
+  write('.agent/tasks/source-demo-1/summary.json', { project: 'demo', status: 'scanned', files: 2, candidates: 1 });
+  write('.agent/tasks/source-demo-1/candidates/protocol_candidates_v2.json', { candidates: [{ members: ['a.py', 'b.py'], signals_hit: ['clone'] }] });
+  assert.equal((await get('a', 'activity')).data.scans[0].files, 2);
+  assert.deepEqual((await get('a', 'activity/scans/source-demo-1')).data.candidates[0].files, ['a.py', 'b.py']);
 });
 
 test('a queued DSH scan keeps its original session and validates synthetic example pairs offline', async t => {
@@ -111,6 +268,78 @@ test('component_extract scans projects in the owning session and exposes the tas
   assert.deepEqual(JSON.parse((await call('a', 'component_workspace_inspect')).result).generalLibraries, [summary.task_id]);
 });
 
+
+test('pi-ai deepseek inherits the catalog endpoint for an empty tool input and preserves explicit overrides', async t => {
+  const deepseek = { models: [{ id: 'deepseek-flash' }], apiKeyEnv: 'SAVED_REF' };
+  const { a, call, job } = setup(t, {
+    settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { deepseek } } }] },
+    credentials: { resolve: async ref => { assert.equal(ref, 'SAVED_REF'); return { value: 'fixture-only' }; } },
+  });
+  mkdirSync(join(a, '.git'), { recursive: true });
+  const model = { current: () => ({ provider: 'deepseek', model: 'deepseek-flash' }) };
+  // Capture only routing facts from a local fake worker, without any HTTP requests.
+  const worker = join(a, 'worker');
+  writeFileSync(worker, '#!/bin/sh\nprintf "%s %s" "$MODEL_NAME" "$OPENAI_API_BASE"\n', { mode: 0o700 });
+  const old = process.env.COMPONENT_DSH_PYTHON_BIN;
+  t.after(() => {
+    if (old === undefined) delete process.env.COMPONENT_DSH_PYTHON_BIN;
+    else process.env.COMPONENT_DSH_PYTHON_BIN = old;
+  });
+  process.env.COMPONENT_DSH_PYTHON_BIN = worker;
+  for (const url of [undefined, 'https://example.invalid/v1']) {
+    if (url) deepseek.baseURL = url;
+    await call('a', 'component_extract', {}, model);
+    let output = '';
+    const result = await job().run({ append: data => { output += data; } }).done;
+    assert.equal(result.status, 'completed');
+    assert.equal(output, `deepseek-flash ${url ?? 'https://api.deepseek.com'}`);
+  }
+  deepseek.api = 'other';
+  await assert.rejects(call('a', 'component_extract', {}, model), /不支持后台任务/);
+});
+
+test('official DeepSeek accepts the current repository and routes all three jobs through its own key reference', async t => {
+  const official = {};
+  const refs = [];
+  const { a, call, job } = setup(t, {
+    settings: { describe: () => [{ ns: 'llm-deepseek', value: official }] },
+    launchEnvironment: { get: () => undefined },
+    credentials: { resolve: async ref => { refs.push(ref); return { value: 'fixture-only' }; } },
+  });
+  mkdirSync(join(a, '.git'), { recursive: true });
+  mkdirSync(join(a, 'migrations/port/history/examples/sample'), { recursive: true });
+  writeFileSync(join(a, 'migrations/port/history/index.json'), '{}');
+  const model = { current: () => ({ provider: 'deepseek-official', model: 'deepseek-v4-pro' }) };
+  const result = await call('a', 'component_extract', { project: '' }, model);
+  assert.equal(JSON.parse(result.result).project, 'a');
+  assert.ok(!JSON.stringify([result, job()]).includes('fixture-only'));
+  official.apiKeyEnv = 'OFFICIAL_TEST_REF';
+  official.baseURL = 'https://api.deepseek.com/anthropic/';
+  await call('a', 'migration_extract', { scenario: 'port' }, model);
+  await call('a', 'migration_run', { scenario: 'port', project: '' }, model);
+  assert.deepEqual(refs, ['DEEPSEEK_API_KEY', 'OFFICIAL_TEST_REF', 'OFFICIAL_TEST_REF']);
+});
+
+test('DeepSeek does not reuse an account token or redirect a proxy credential', async t => {
+  let override = 'https://example.invalid/anthropic';
+  const refs = [];
+  const { a, call, job } = setup(t, {
+    settings: { describe: () => [{ ns: 'llm-deepseek', value: {} }] },
+    launchEnvironment: { get: () => ({ value: override }) },
+    credentials: { resolve: async ref => { refs.push(ref); } },
+  });
+  mkdirSync(join(a, '.git'), { recursive: true });
+  const submit = provider => call('a', 'component_extract', { project: '' }, {
+    current: () => ({ provider, model: 'deepseek-v4-pro' }),
+  });
+  await assert.rejects(submit('deepseek-account'), /账号登录/);
+  await assert.rejects(submit('deepseek-official'), /官方地址/);
+  assert.deepEqual(refs, []);
+  override = undefined;
+  await assert.rejects(submit('deepseek-official'), /保存当前提供商的 API 密钥/);
+  assert.deepEqual(refs, ['DEEPSEEK_API_KEY']);
+  assert.equal(job(), undefined);
+});
 
 test('direct checkout uses the session model for both workflows, not the model tool arguments', async t => {
   const profile = { api: 'openai-completions', baseURL: 'https://example.invalid/v1', apiKeyEnv: 'TEST_REF' };

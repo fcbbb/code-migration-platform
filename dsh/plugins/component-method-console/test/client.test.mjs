@@ -303,8 +303,10 @@ test("client plugin registers the left sidebar entry and main component-library 
   const panel = slots.find((entry) => entry.definition.name === "sidebar.panellist");
   assert.equal(panel.definition.id, "component-library");
   assert.equal(panel.definition.order, 20);
-  assert.equal(panel.definition.label(), "共性组件");
+  assert.equal(panel.definition.label(), "组件中心");
   assert.equal(panel.component.name, "LibraryIcon");
+  assert.equal(names.filter(name => name === 'sidebar.panellist').length, 1);
+  assert.equal(names.filter(name => name === 'main').length, 1);
 
   const toolViews = slots
     .filter((entry) => entry.definition.name === "tool.call.toolview")

@@ -64,6 +64,7 @@ def test_review_prompt_renders_the_schema_the_validator_checks():
 
 def test_extraction_prompt_renders_the_schema_the_validator_requires():
     prompt = extraction_prompt(SimpleNamespace(context={}), FakeBackend())
+    assert '简体中文' in prompt and '不要翻译 JSON 键' in prompt
     schema = extraction_output_schema(FakeBackend())
     component = schema["components"][0]
     assert set(EXTRACTION_COMPONENT_FIELDS) <= set(component)

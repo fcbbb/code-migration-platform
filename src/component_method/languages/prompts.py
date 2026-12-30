@@ -9,6 +9,14 @@ from component_method.languages.agent_contract import (
 )
 
 
+DISPLAY_LANGUAGE = (
+    "面向使用者的自然语言内容一律使用简体中文，包括组件名称 name（不是入口名）、summary、"
+    "适用条件、能力边界、限制、证据说明 claim 和审核理由。摘要先说明解决什么问题、何时能复用。"
+    "不要翻译 JSON 键、枚举、分类标签、文件路径、标识符、签名、源码或需要逐字引用的内容。"
+    "保持原有结构，不添加字段。\n"
+)
+
+
 def extraction_prompt(request, backend):
     schema = extraction_output_schema(backend)
     return (
@@ -27,6 +35,7 @@ def extraction_prompt(request, backend):
         "with no arguments, return type or extra module prefix. protocol_contract must contain exactly the "
         "eight fields shown in the schema and no others. Do not supply shell commands or download "
         "dependencies. Write implementations to files and metadata to /component-output/manifest.json.\n"
+        + DISPLAY_LANGUAGE
         + backend.agent_instructions("extraction") + "\n"
         + "For C++ artifacts, use status draft_ready, confidence high|medium|low, "
           "and file paths rooted at include/, src/, or smoke/ (do not add a component-specific "
@@ -96,6 +105,7 @@ def review_prompt(component, backend):
         "Write smoke source files, artifact files and manifest.json under /component-output; reference "
         "smoke files by path only (no inline content). "
         "Do not embed code in JSON or supply build commands.\n"
+        + DISPLAY_LANGUAGE
         + backend.agent_instructions("review") + "\nComponent:\n" + json.dumps(component, ensure_ascii=False, indent=2)
         + "\nOutput schema:\n" + json.dumps(schema, ensure_ascii=False, indent=2)
     )

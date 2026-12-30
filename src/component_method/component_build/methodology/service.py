@@ -15,7 +15,12 @@ def load_prompt(name: str) -> str:
     path = PROMPT_DIR / name
     if not path.is_file():
         raise FileNotFoundError(f"methodology prompt is missing: {path}")
-    return path.read_text(encoding="utf-8").strip()
+    # Keep the same language through extraction, review, rework and finalization.
+    return path.read_text(encoding="utf-8").strip() + (
+        "\n\n输出语言：面向读者的标题、适用场景、映射规则、步骤、语义变化、注意事项、验证方法、"
+        "能力边界和审核意见使用简体中文。生成组件时 title 至少 5 个字符，when_to_use 和 boundary "
+        "各至少 20 个字符。保留技术术语、JSON 键、枚举、标识符和原文引证（quote），不要新增字段。"
+    )
 
 
 def _role_block(example: HistoryExample) -> str:

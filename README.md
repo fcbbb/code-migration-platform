@@ -188,35 +188,35 @@ Docker 不可用时 `--check` 会失败；正常启动会警告，但仍可使�
 
 ```text
 <工作区>/
-  projects/<项目>/                         普通组件抽取的源码项目
+  projects/<项目>/                         共性组件抽取的源码项目
   migrations/<场景>/history/index.json      冻结迁移语料索引
   migrations/<场景>/history/examples/       含 before/after 文件角色、元数据和上下文包
   migrations/<场景>/tasks/                  待迁移任务，不作为示例
   libraries/migration/<场景>/               审核发布后的迁移组件库
   .agent/migration/<场景>/runs/              扫描和抽取记录
-  .agent/tasks/<任务>/outputs/full_library/ 普通组件库
+  .agent/tasks/<任务>/outputs/full_library/ 共性组件库
 ```
 
-### 从源码抽取普通组件
+### 从源码抽取共性组件
 
-直接在 DSH 打开源码仓库（如 `flask/`）并新建会话，无需创建 `projects/`。在「设置 → 模型」添加 OpenAI Chat Completions 提供商，保存 API 地址、密钥和模型，在会话中选择该模型。普通抽取与迁移抽取在提交任务时读取当前选择，不需要在 `.env` 重复配置，不支持的协议会明确报错。
+直接在 DSH 打开源码仓库（如 `flask/`）并新建会话，无需创建 `projects/`。在「设置 → 模型」保存官方 DeepSeek 的 API 密钥，或添加 OpenAI Chat Completions 兼容提供商并保存地址、密钥和模型。再在**当前会话**中选择模型。共性组件抽取、迁移组件抽取和项目迁移在提交时读取该选择，无需在 `.env` 重复配置。官方 DeepSeek 的后台任务使用同一模型和 API 密钥访问官方 Chat Completions 接口；不使用 DeepSeek 账号登录令牌。自定义代理请使用单独的兼容提供商。
 
-对话示例：“扫描当前仓库，只扫描不抽取。” 确认候选数量后输入：“对工作仓库提取普通共性组件。” 直接打开仓库时省略 `project` 或使用仓库目录名，`.agent/` 位于仓库根目录，扫描排除该目录。建议将 `.agent/` 加入本地 Git 忽略规则，避免提交源码快照和运行记录。
+对话示例：“扫描当前仓库，只扫描不抽取。” 确认候选数量后输入：“对工作仓库提取共性组件。” 直接打开仓库时省略 `project` 或使用仓库目录名，`.agent/` 位于仓库根目录，扫描排除该目录。建议将 `.agent/` 加入本地 Git 忽略规则，避免提交源码快照和运行记录。
 
 多项目模式仍可将源码放在 `projects/demo/`，在 DSH 打开包含 `projects/` 的上一级目录。无需准备 `offline_artifacts`、任务配置、向量或迁移示例。在对话框中输入：
 
-- “扫描 demo 的 Python 源码，列出普通组件候选，不调用抽取模型。”（`component_extract`，`scan_only=true`）
-- “从 demo 抽取普通组件，审核验证后发布，告诉我发布数量和库路径。”（`component_extract`）
+- “扫描 demo 的 Python 源码，列出共性组件候选，不调用抽取模型。”（`component_extract`，`scan_only=true`）
+- “从 demo 抽取共性组件，审核验证后发布，告诉我发布数量和库路径。”（`component_extract`）
 
 默认按已安装的语言后端自动识别仓库中的 Python、C/C++ 和 Java 源码，混合仓库同时扫描多种语言。启动脚本自动安装 `multilanguage` 解析依赖。仅在限定范围时传 `languages`，例如 `["cpp", "java"]`。扫描按语言分别用代码克隆、语法结构和协议关系召回跨文件候选，不使用实验版语义向量。单文件或相似性不足会返回 `no_candidates`，不调用抽取模型。
 
 完整抽取需要上述 Node.js 24.x 环境、已构建的 DSH 插件、Docker 和上述 DSH 会话模型配置。无需指定语言、镜像或并发参数。只扫描不启动 Docker。完整抽取依据候选包选择验证镜像：纯 Python 使用通用工具镜像；有 C/C++ 或 Java 包时，首次自动构建共享工具链镜像，后续按基础镜像 ID 和构建配方复用。首次构建需要联网访问镜像源和 Debian 软件源，构建上下文不包含项目源码。工具链检查通过后才启动抽取 Agent。`inputs/runtime.json` 记录本次镜像 ID、语言和构建文件。Docker 部署时，工作区必须在宿主机和容器内以相同绝对路径可写挂载。
 
-每次运行创建独立的 `.agent/tasks/source-<项目>-<随机标识>/`，扫描和模型使用筛选后的源码快照，不修改原项目。可用 DSH 的 `job_output` 查看任务结果。仅审核和运行验证通过的组件出现在“共性组件”面板，重复运行不会覆盖旧库。
+每次运行创建独立的 `.agent/tasks/source-<项目>-<随机标识>/`，扫描和模型使用筛选后的源码快照，不修改原项目。可用 DSH 的 `job_output` 查看任务结果。仅审核和运行验证通过的组件出现在“组件中心”面板，重复运行不会覆盖旧库。
 
 完整抽取会重新读取源码以核对摘要。如果项目、语言列表、源码摘要和扫描版本匹配，且候选与上下文包文件通过摘要检查，则复用已完成的只扫描任务，跳过 AST、克隆分析和候选召回。`reused_scan` 指向原扫描任务；旧版无校验信息的任务不会命中。显式“只扫描”会重新生成候选。
 
-直接启动 `./tools/start_dsh_console.sh --port 3081` 即可。每个普通抽取任务默认同时处理 3 个包，组件 Agent、依赖准备和烟测默认共享 3 个执行槽。只有调整限额时才需要设置 `COMPONENT_PACKET_WORKERS` 和 `COMPONENT_MAX_ACTIVE_AGENTS`（正整数）。文件锁位于 `~/.cache/component-method/slots`，共享主目录的进程应使用相同的全局限额。展开后台任务可查看排队、抽取、审核和验证进度。
+直接启动 `./tools/start_dsh_console.sh --port 3081` 即可。每个共性组件抽取任务默认同时处理 3 个包，组件 Agent、依赖准备和烟测默认共享 3 个执行槽。只有调整限额时才需要设置 `COMPONENT_PACKET_WORKERS` 和 `COMPONENT_MAX_ACTIVE_AGENTS`（正整数）。文件锁位于 `~/.cache/component-method/slots`，共享主目录的进程应使用相同的全局限额。展开后台任务可查看排队、抽取、审核和验证进度。
 
 默认 Python 镜像无需按仓库重建。对于根目录含 `pyproject.toml` 和 `uv.lock` 的单项目仓库，完整抽取在模型调用前用 `uv` 离线校验并导出运行依赖，不包含开发组。首次准备依赖时，隔离的安装容器会请求公开 PyPI，仅安装锁定且带哈希的 wheel，不挂载源码。安装结果按镜像 ID 和依赖清单缓存在 `~/.cache/component-method/python-deps`，烟测只读挂载，仍然断网。仅扫描时不准备依赖。没有这对文件时，可使用每行精确锁定版本和 SHA256 的 `requirements.txt`，不会自动安装未锁定依赖。
 
@@ -224,7 +224,7 @@ C/C++ 使用 C++ 后端，保留根目录 `compile_commands.json` 中支持的�
 
 ### 跨工作区共享已发布组件库
 
-“共性组件”面板可筛选全部来源、当前工作区或共享组件库。默认不共享任何私有项目。需要共享时，在系统仓库根目录使用与服务一致的 `COMPONENT_WORKSPACES_ROOT`，手动发布已经审核的版本（不是 `.agent/tasks` 下的临时产物）：
+“组件中心”面板可筛选全部来源、当前工作区或共享组件库。默认不共享任何私有项目。需要共享时，在系统仓库根目录使用与服务一致的 `COMPONENT_WORKSPACES_ROOT`，手动发布已经审核的版本（不是 `.agent/tasks` 下的临时产物）：
 
 ```bash
 PYTHONPATH=src .venv/bin/python -m component_method.workspace.shared publish ../workspaces/A migration cuda_to_musa
@@ -236,7 +236,7 @@ PYTHONPATH=src .venv/bin/python -m component_method.workspace.shared import ../w
 
 ### 从历史示例抽取迁移组件
 
-只说“提取共性组件”时先确认类型；要提取迁移模式，请明确说“提取 demo 的迁移共性组件”。缺少案例时停止并提示补充，不会先试普通抽取或自动执行项目迁移。
+“提取共性组件”从源码抽取；“提取 demo 的迁移组件”从迁移案例抽取。缺少案例时停止并提示补充，不会先试共性组件抽取或自动执行项目迁移。
 
 同一案例可以包含 C/C++、Python 和 Java。`.pyi` 按 Python 处理，未知 stub 保留文件级证据。源码优先读取 UTF-8，失败后尝试 GB18030（含 GBK）；普通扫描和迁移示例使用 UTF-8 快照。项目迁移只转换工作副本中识别到的源码和构建文件，同路径文件发布时恢复原编码。DSH Web 对常用源码类型提供 8 MiB 以内的 GBK 读取兼容，不改变通用编辑工具的写入规则。
 
@@ -266,10 +266,10 @@ PYTHONPATH=src .venv/bin/python -m component_method.workspace.shared import ../w
 镜像须在本机存在，支持 `sleep`、Bash 和验证工具。此验证只执行指定命令，不等价于旧实验的隐藏评测。旧 `task.yaml` 不会被自动执行；不要把答案、隐藏测试或密钥放入 `source/`。
 
 项目附带一个 DSH Web 插件 `dsh/plugins/component-method-console`。它不 fork
-DSH 前端，而是在 `dsh web` 的左侧栏增加一个 **“共性组件”** 全局入口：
+DSH 前端，而是在 `dsh web` 的左侧栏增加一个 **“组件中心”** 全局入口：
 
-- 点击后主内容区切换为中文的共性组件管理页；
-- 展示当前会话工作区的普通组件和迁移组件；
+- 点击后主内容区切换为中文的组件中心；
+- 展示当前会话工作区的共性组件和迁移组件；
 - 支持按任务分组、搜索、能力过滤和组件详情；
 - 不再使用旧的 `CM` 按钮或右侧栏 `Pipeline` 页签；
 - 保留 `component_run_stage` / `component_check_submission` 工具卡片、
@@ -313,7 +313,7 @@ cd component-method-offline
 
 `/workspace` 列出目录，`/inspect` 本地查看项目、迁移场景和已发布的组件库，均不需要模型。首次自然语言对话会提示补全支持工具调用的 OpenAI 兼容 Chat Completions API 地址（例如 `https://example.org/v1`）、模型名和密钥。也可在启动前导出 `OPENAI_API_BASE`、`MODEL_NAME`、`OPENAI_API_KEY`。容器内的 `localhost` 指容器自身。终端不读取 Web 会话凭据；交互输入的密钥不回显、不写入配置文件。用 `/model` 重新配置。
 
-对话可调用与 Web 相同的工作区检查、普通组件抽取、迁移组件抽取、迁移和复验工具。检查以外的任务会显示参数，输入 `y` 确认后在前台执行，直接回车取消。对话、工作区信息和工具结果会发送给所选模型，请先确认数据可以提供给该 API。`/new`、切换工作区或重新配置模型会清空对话。`/exit` 退出并停止容器，工作区和 `.dsh-home/` 保留。
+对话可调用与 Web 相同的工作区检查、共性组件抽取、迁移组件抽取、迁移和复验工具。检查以外的任务会显示参数，输入 `y` 确认后在前台执行，直接回车取消。对话、工作区信息和工具结果会发送给所选模型，请先确认数据可以提供给该 API。`/new`、切换工作区或重新配置模型会清空对话。`/exit` 退出并停止容器，工作区和 `.dsh-home/` 保留。
 
 ### 开发模式
 

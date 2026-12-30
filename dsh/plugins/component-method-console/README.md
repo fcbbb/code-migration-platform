@@ -1,11 +1,11 @@
 # @component-method/dsh-console
 
-DSH Web 的“共性组件”插件。包分两半：
+DSH Web 的“组件中心”插件。包分两半：
 
 | 半边 | 入口 | 作用 |
 | --- | --- | --- |
 | Host | `src/index.js` | 在 DSH Web server 上注册 `/component-method/api/*`，读取任务与组件库，并保留 `POST /runs` 的旧接口。 |
-| Client | `src/client/index.js` | 在左侧栏注册“共性组件”入口，并把主内容区切换为中文的共性组件管理页。 |
+| Client | `src/client/index.js` | 注册“组件中心”单一入口，按当前会话显示组件、扫描、迁移和版本。 |
 
 两半都是普通 ESM / classic JavaScript，不需要构建步骤。Client 通过
 `window.__ModuleLoader__.load({ id, factory })` 注册，只依赖 DSH shell
@@ -23,6 +23,11 @@ GET  /component-method/api/tasks
 GET  /component-method/api/tasks/:taskId
 GET  /component-method/api/runs
 GET  /component-method/api/runs/:runId
+GET  /component-method/api/activity?sessionId=...
+GET  /component-method/api/activity/scans/:taskId?sessionId=...
+GET  /component-method/api/activity/:runId?sessionId=...
+GET  /component-method/api/activity/:runId/diff/:index?sessionId=...
+GET  /component-method/api/activity/versions?sessionId=...
 GET  /component-method/api/components
 GET  /component-method/api/components/:taskId/:bundleId
 GET  /component-method/api/library/:taskId
@@ -69,23 +74,22 @@ Host 读取的环境变量：
 
 | Slot | Registration |
 | --- | --- |
-| `main` | key `component-library`，渲染 `ComponentLibraryPage` |
-| `sidebar.panellist` | id `component-library`，order `20`，label `共性组件`，图标 `LibraryIcon` |
+| `main` | `component-library` 包含组件库、扫描与抽取、迁移记录、版本演化 |
+| `sidebar.panellist` | 组件中心（20） |
 | `tool.call.toolview` | `component_run_stage`、`component_check_submission` |
 | `conversation.chat.turnTail` | `component-method-result` |
-| `settings.section` | 共性组件运行时信息 |
+| `settings.section` | 组件中心运行时信息 |
 
-左侧栏的“共性组件”是全局面板入口，点击后主内容区切换到组件管理页。
+左侧栏的“组件中心”是全局面板入口，点击后主内容区切换到组件管理页。
 它**不是**旧的 session 级右侧栏 `Pipeline` 页签，也不再注册 `CM` 按钮。
 
 管理页功能：
 
-- 统计组件总数、来源任务数、能力类型数；
-- 按任务分组展示所有已发布组件；
-- 按名称、适用场景、任务、能力、来源项目、来源任务搜索；
-- 按能力过滤；
-- 点击组件在右侧查看适用场景、边界、验证方式、映射规则、语义变化、
-  注意事项、使用步骤、来源、审核、证据和 README。
+- **扫描与抽取**：按项目显示文件数、候选数、上下文包和发布数；展开查看前 40 条候选的信号与来源文件。与迁移列表一样，每 5 秒更新一次。
+- **组件库**：按类型、来源、能力筛选，支持搜索入口名和来源文件。共性组件可展开已发布源码（最多 20 个文件，共 128 KiB），迁移组件展示规则、语义变化和适用边界。审核与验证依据见“验证与来源”，原始 JSON 默认折叠。
+- **历史英文组件**：在“概述 → 编辑中文展示名与简介”添加本地可搜索文案，或选“恢复原文”。仅保存在当前浏览器的同一站点，按组件版本和内容区分，不覆盖审核过的资料，也不自动发送给模型。
+- **迁移记录**：按运行显示参考策略、分批进度、最近验证、案例收录和维护状态。参考组件库不等于实际采用其中每条规则。变更列表按快照生成，对比时按索引读取并核对原始与交付文件摘要；二进制、单侧超过 256 KiB、已变化或差异过大的文件不预览。验证输出仅按需展开，演示前检查是否含私密信息。
+- **版本演化**：本地版本以 `current.json` 标记当前使用版本；仅有增量维护证据时显示新增数量与名称。旧版缺少新增明细时不推测，不按相邻快照数量做减法。
 
 ## Profile
 
@@ -148,7 +152,7 @@ python3 tools/verify_dsh_console.py
 - **新建会话提示凭据错误** — `llm-pi-ai` 从进程环境读取
   `OPENAI_API_KEY`、`OPENAI_BASE_URL`。用 `tools/start_dsh_console.sh`
   启动，或先导出这两个变量。
-- **左侧栏没有“共性组件”** — 确认 DSH Web 已重启，并检查浏览器 Console
+- **左侧栏没有“组件中心”** — 确认 DSH Web 已重启，并检查浏览器 Console
   是否有 `component-method-console:` 日志。模块加载失败时，client bundle
   会打印 `__ModuleLoader__` 相关错误。
 - **组件页为空** — 页面优先读取

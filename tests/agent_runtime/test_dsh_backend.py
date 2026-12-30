@@ -83,7 +83,8 @@ def _request(tmp_path: Path, *, resume_session_id=None):
     )
 
 
-def test_dsh_backend_runs_json_cli_with_minimal_environment(tmp_path):
+def test_dsh_backend_runs_json_cli_with_minimal_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv('COMPONENT_DSH_WEB_RUNTIME', '1')
     dsh_root, node, dsh = _make_runtime(tmp_path)
     request = _request(tmp_path)
     profile = request.output_dir / "dsh_home/profiles/component-method/package.json"
@@ -107,6 +108,9 @@ def test_dsh_backend_runs_json_cli_with_minimal_environment(tmp_path):
     assert result.status == "Submitted"
     assert result.session_id == "session-new"
     assert result.completion_validated is True
+    assert json.loads((request.output_dir / 'agent-progress.json').read_text()) == {
+        'steps': 1, 'calls': 1, 'returns': 1,
+    }
     assert child_environment["host_secret"] is None
     assert child_environment["task"] == "task prompt"
     assert child_environment["dsh_home"].endswith("/run/dsh_home")

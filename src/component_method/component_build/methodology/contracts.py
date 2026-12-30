@@ -227,6 +227,9 @@ def _derive_id(title: str) -> str:
     slug = re.sub(r"-{2,}", "-", slug).strip("-.")
     if len(slug) < 3:
         return "component-" + hashlib.sha1(title.encode("utf-8")).hexdigest()[:8]
+    # Otherwise both “CUDA 内存分配” and “CUDA 内存释放” collapse to “cuda”.
+    if re.search(r"[\u3400-\u9fff]", title):
+        return slug[:55].rstrip("-.") + "-" + hashlib.sha1(title.encode("utf-8")).hexdigest()[:8]
     if len(slug) <= 64:
         return slug
     suffix = "-" + hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8]
@@ -562,34 +565,35 @@ def render_readme(component: dict[str, Any]) -> str:
     applicability = component["applicability"]
     provenance = component.get("provenance") or {}
     derived = provenance.get("task_ids") or []
+    chinese = bool(re.search(r"[\u3400-\u9fff]", component["title"]))
     lines = [
         f"# {component['title']}",
         "",
-        f"- Kind: {COMPONENT_KIND}",
-        f"- Capability: `{component['capability']}`",
-        f"- Derived from: {', '.join(f'`{item}`' for item in derived)}",
-        f"- Applies to: {', '.join(applicability['os'])}",
+        f"- {'类型' if chinese else 'Kind'}: {COMPONENT_KIND}",
+        f"- {'能力' if chinese else 'Capability'}: `{component['capability']}`",
+        f"- {'来源任务' if chinese else 'Derived from'}: {', '.join(f'`{item}`' for item in derived)}",
+        f"- {'适用平台' if chinese else 'Applies to'}: {', '.join(applicability['os'])}",
         "",
-        "## When to use",
+        "## 适用场景" if chinese else "## When to use",
         "",
         component["when_to_use"],
         "",
-        "## Procedure",
+        "## 操作步骤" if chinese else "## Procedure",
         "",
         *_procedure_block(component["procedure"]),
-        "## Mapping rules",
+        "## 映射规则" if chinese else "## Mapping rules",
         "",
         *_field_block(component["mapping_rules"]),
-        "## Semantic deltas to expect",
+        "## 语义变化" if chinese else "## Semantic deltas to expect",
         "",
         *_field_block(component["semantic_deltas"]),
-        "## Pitfalls observed in successful migrations",
+        "## 注意事项" if chinese else "## Pitfalls observed in successful migrations",
         "",
         *_field_block(component["pitfalls"]),
-        "## Verification strategy",
+        "## 验证方法" if chinese else "## Verification strategy",
         "",
         *_field_block(component["verification"]),
-        "## Boundary",
+        "## 能力边界" if chinese else "## Boundary",
         "",
         component["boundary"],
         "",
@@ -597,14 +601,14 @@ def render_readme(component: dict[str, Any]) -> str:
     if applicability["constraints"]:
         lines.extend(
             [
-                "Applicability constraints:",
+                "适用条件：" if chinese else "Applicability constraints:",
                 "",
                 *[f"- {item}" for item in applicability["constraints"]],
                 "",
             ]
         )
     if component.get("notes"):
-        lines.extend(["## Notes", "", component["notes"], ""])
+        lines.extend(["## 补充说明" if chinese else "## Notes", "", component["notes"], ""])
     return "\n".join(lines)
 
 

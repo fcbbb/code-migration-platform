@@ -198,6 +198,16 @@ class _ReviewRunner:
         }
 
 
+def test_chinese_cards_keep_distinct_ids_for_the_same_platform(tmp_path):
+    example = json.loads((_example(tmp_path) / "example.json").read_text())
+    ids = [normalize_transformation(_transformation(title=title), example=example)["transformation_id"]
+           for title in ("CUDA 内存分配", "CUDA 内存释放", "CUDA 内存分配")]
+    assert ids[0] != ids[1] and ids[0] == ids[2]
+    assert "简体中文" in load_prompt("extract_transformation_system.txt")
+    card = normalize_transformation(_transformation(title="CUDA 内存分配"), example=example)
+    assert "## 映射规则" in render_readme(card)
+
+
 def test_normalize_and_render(tmp_path: Path):
     example_meta = json.loads((_example(tmp_path) / "example.json").read_text())
     normalized = normalize_transformation(_transformation(), example=example_meta)

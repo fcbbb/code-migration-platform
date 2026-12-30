@@ -58,7 +58,7 @@ def publish_artifact(component, validation, library, bundle_id):
               "files": [f"{prefix}/{name}" for name in published.files]}
     write_json(contained_path(library, record["audit_file"]), audit)
     readme = ["# " + str(component.get("name") or bundle_id), "", published.loading_instructions, "",
-              str(component.get("summary", "")), "", "## Entrypoints", ""]
+              str(component.get("summary", "")), "", "## 调用入口", ""]
     readme += [f"- `{e.qualified_name}` {e.signature}: {statuses.get(e.entrypoint_id, 'unverified')}" for e in artifact.entrypoints]
     contained_path(library, record["readme"]).write_text("\n".join(readme) + "\n", encoding="utf-8")
     record["file_sha256"] = {name: file_digest(contained_path(library, name)) for name in

@@ -21,6 +21,26 @@ def extract(ws: WorkspaceContext, scenario: str, kind: str, scan_only: bool, *, 
     version = uuid4().hex
     run = ws.path('.agent', 'migration', scenario, 'runs', version)
     run.mkdir(parents=True)
+    # Keep manual extraction separate from automatic post-migration maintenance.
+    if case_id is not None:
+        return _run_extraction(ws, scenario, kind, scan_only, run, case_id)
+    progress = run / 'progress.json'
+    info = {'source': kind, 'scan_only': scan_only}
+    write_json(progress, dict(info, status='running'))
+    try:
+        result = _run_extraction(ws, scenario, kind, scan_only, run, case_id)
+    except Exception:
+        write_json(progress, dict(info, status='failed'))
+        raise
+    if scan_only:
+        write_json(progress, dict(info, status='scanned'))
+    else:
+        write_json(progress, dict(info, status='published', published_count=result['verify']['component_count']))
+    return result
+
+
+def _run_extraction(ws, scenario, kind, scan_only, run, case_id):
+    version = run.name
     history = prepare_history(ws, scenario, kind, run, case_id=case_id)
     if scan_only:
         result = pipeline.scan(history, run)
@@ -59,7 +79,8 @@ def maintenance(ws, scenario, case_id):
         try:
             result = extract(ws, scenario, 'corpus', False, case_id=case_id)
             outcome = {'status': 'completed', 'version': result['run_id'],
-                       'component_count': result['merged']['component_count']}
+                       'component_count': result['merged']['component_count'],
+                       'added_ids': result['merged'].get('added_ids')}
         except Exception as exc:
             write_json(state, {'status': 'failed', 'error': str(exc)})
             raise

@@ -139,7 +139,7 @@ class JavaBackend(ArtifactSupport):
         return []
 
     def loading_instructions(self, artifact):
-        return "Compile the component sources with the repository JDK; add the resulting classes to its existing classpath."
+        return "使用项目的 JDK 编译组件源码，再将生成的类加入现有 classpath。"
 
     def bundle_environment(self, bundle):
         return {"CLASSPATH": str(bundle), "COMPONENT_BUNDLE": str(bundle)}

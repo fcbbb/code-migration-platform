@@ -2,6 +2,9 @@
 from __future__ import annotations
 import json
 
+from component_method.languages.prompts import DISPLAY_LANGUAGE
+
+
 def legacy_extraction_prompt(request: ExtractionRequest, system_prompt: str) -> str:
     if request.workspace_scope == "repository":
         scope_text = (
@@ -64,7 +67,7 @@ def legacy_extraction_prompt(request: ExtractionRequest, system_prompt: str) -> 
     if request.workspace_scope == "repository" or request.expected_files:
         output_schema["workspace_audit"] = {"checked_files": [], "gaps": []}
     return (
-        system_prompt.strip()
+        DISPLAY_LANGUAGE + system_prompt.strip()
         + "\n\nWorkspace rule: " + scope_text
         + "\n\nDiscovery strategy: " + request.strategy
         + "\n\nExtraction context:\n"

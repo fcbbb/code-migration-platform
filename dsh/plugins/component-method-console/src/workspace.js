@@ -144,7 +144,7 @@ function migrationBase(root, scenario) {
 export function migrationArgs(root, scenario, scanOnly, source) {
   const args = migrationBase(root, scenario);
   const info = inspectWorkspace(root).migrations.find(item => item.scenario === scenario);
-  const missing = '缺少迁移示例：请用户提供 migrations/<场景>/examples/<示例>/before 和 after，或选择已有完整 history、已验证案例 corpus 的场景。停止抽取，不要改做普通抽取或执行项目迁移。';
+  const missing = '缺少迁移示例：请用户提供 migrations/<场景>/examples/<示例>/before 和 after，或选择已有完整 history、已验证案例 corpus 的场景。停止抽取，不要改做共性组件抽取或执行项目迁移。';
   if (!info) throw new Error(missing);
   const frozen = info.indexed && info.examples.length;
   const pairs = info.pairedExamples.length && info.pairedExamples.every(name =>
@@ -161,16 +161,46 @@ export function migrationArgs(root, scenario, scanOnly, source) {
   return args;
 }
 
+// DSH's built-in DeepSeek chat uses Messages. Workers use the same official
+// API key and model via Chat Completions, never an account token or proxy key.
+function workerProfile(ctx, settings, provider) {
+  if (provider === 'deepseek-account') {
+    throw new Error('后台任务不支持 DeepSeek 账号登录，请在会话中选择使用 API 密钥的 DeepSeek 模型');
+  }
+  if (provider === 'deepseek-official') {
+    const official = settings?.find(item => item.ns === 'llm-deepseek' || item.ns === 'llm-deepseek-api-key')?.value;
+    if (!official) throw new Error('无法读取 DeepSeek 官方配置，请在「设置 → 模型」确认 DeepSeek API 密钥提供商已启用');
+    const launch = ctx.get('launchEnvironment');
+    const override = launch ? launch.get('DEEPSEEK_BASE_URL')?.value : process.env.DEEPSEEK_BASE_URL;
+    const address = official.baseURL ?? override ?? 'https://api.deepseek.com/anthropic';
+    const url = URL.canParse(address) && new URL(address);
+    if (!url || url.origin !== 'https://api.deepseek.com' || url.username || url.password || url.search || url.hash
+        || !/^\/(?:anthropic(?:\/v1)?|v1)?\/?$/.test(url.pathname)) {
+      throw new Error('当前 DeepSeek 地址不是支持的官方地址。使用代理时，请单独配置并选择对应的 OpenAI Chat Completions 兼容提供商');
+    }
+    return { baseURL: 'https://api.deepseek.com/v1', apiKeyEnv: official.apiKeyEnv ?? 'DEEPSEEK_API_KEY' };
+  }
+  const configured = settings?.find(item => item.ns === 'llm-pi-ai')?.value?.providers?.[provider];
+  // pi-ai's deepseek route inherits its protocol and URL from the installed
+  // catalog. Keep its own credential reference and any explicit overrides.
+  const profile = provider === 'deepseek' && configured ? {
+    api: configured.api ?? 'openai-completions',
+    baseURL: configured.baseURL ?? 'https://api.deepseek.com',
+    apiKeyEnv: configured.apiKeyEnv,
+  } : configured;
+  if (profile?.api !== 'openai-completions' || !profile.baseURL || !profile.apiKeyEnv) {
+    throw new Error(`当前提供商「${provider}」不支持后台任务或配置不完整，请在会话中选择官方 DeepSeek（API 密钥）或已配置的 OpenAI Chat Completions 兼容模型`);
+  }
+  return profile;
+}
+
 async function modelEnvironment(ctx, agent, scanOnly) {
   if (scanOnly) return {};
   const current = agent.model?.current();
   if (!current) throw new Error('请先在 DSH 会话中选择模型');
   const { provider, model } = current;
   const settings = ctx.get('settings')?.describe({ redactSecrets: true });
-  const profile = settings?.find(item => item.ns === 'llm-pi-ai')?.value?.providers?.[provider];
-  if (profile?.api !== 'openai-completions' || !profile.baseURL || !profile.apiKeyEnv) {
-    throw new Error('请在 DSH 设置中配置并选择 OpenAI Chat Completions 提供商，填写 API 地址和密钥');
-  }
+  const profile = workerProfile(ctx, settings, provider);
   const url = new URL(profile.baseURL);
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('模型 API 地址无效');
   const credential = await ctx.get('credentials')?.resolve(profile.apiKeyEnv);
@@ -224,10 +254,11 @@ function checkIntent(exec, tool) {
   if (prompt === undefined) return; // Direct programmatic calls without a chat session.
   const extraction = /提取|抽取|萃取|提炼|extract/.test(prompt);
   const component = /组件|component/.test(prompt);
-  const migration = /迁移|migrat/.test(prompt);
-  const general = /普通|通用|general|component_extract/.test(prompt);
-  if ((component && (extraction || /扫描|scan/.test(prompt))) || /^(?:迁移|普通|通用)(?:共性|公共)?组件[。！! ]*$/.test(prompt)) {
-    if (migration === general) throw new Error('请在回复中询问用户要提取普通源码组件还是迁移共性组件，等待下一条用户消息，不要先执行任务。');
+  const migrationType = /迁移(?:共性|公共)?组件/.test(prompt);
+  const general = /普通|通用|general|component_extract|共性组件/.test(prompt.replace(/迁移(?:共性|公共)?组件/g, ''));
+  const migration = migrationType || (!general && /迁移|migrat/.test(prompt));
+  if ((component && (extraction || /扫描|scan/.test(prompt))) || /^(?:迁移|普通|通用|共性)(?:共性|公共)?组件[。！! ]*$/.test(prompt)) {
+    if (migration === general) throw new Error('请询问用户要从源码抽取共性组件，还是从案例抽取迁移组件，等待用户确认后再执行。');
     const expected = migration ? 'migration_extract' : 'component_extract';
     if (tool !== expected) throw new Error(`用户要求提取组件，只能使用 ${expected}，不能改做其他任务。`);
   }
@@ -253,7 +284,7 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
   }));
   tools.push(defineTool({
     name: 'component_extract',
-    description: '仅从源码提取普通组件，默认审核、验证并发布。用户只说“提取共性组件/公共组件”时在回复中询问普通还是迁移，等待用户消息；提取迁移共性组件只用 migration_extract，不要先试此工具。当前仓库或唯一项目省略 project 或传空字符串；多项目未指定目标时先用 component_workspace_inspect 并询问用户。除非用户明确限定语言，否则省略 languages 或传 []，由后端自动发现所有支持的源码语言（python、cpp、java），不要猜测。scan_only=true 只扫描候选，不调用模型。' + jobHint,
+    description: '从源码抽取共性组件，默认审核、验证并发布。用户说“提取共性组件”时直接使用此工具，不再追问类型。只说“提取组件”且类型不明确时，先询问是共性组件还是迁移组件。抽取迁移组件只用 migration_extract。当前仓库或唯一项目省略 project 或传空字符串；多项目未指定目标时先用 component_workspace_inspect 并询问用户。除非用户明确限定语言，否则省略 languages 或传 []，由后端自动发现所有支持的源码语言（python、cpp、java），不要猜测。scan_only=true 只扫描候选，不调用模型。' + jobHint,
     parameters: {
       project: { type: 'string' },
       languages: { type: 'array', items: { type: 'string', enum: ['python', 'cpp', 'java'] } },
@@ -269,18 +300,18 @@ export function workspaceTools(workspace, submit, { background = false } = {}) {
       for (const language of new Set(languages ?? [])) args.push('--language', language);
       if (scan_only) args.push('--scan-only');
       return submit(exec, { root, args, info: { project }, scanOnly: scan_only,
-        label: `${scan_only ? '扫描' : '抽取'}普通组件 ${project}` });
+        label: `${scan_only ? '扫描' : '抽取'}共性组件 ${project}` });
     },
   }));
   tools.push(defineTool({
-    name: 'migration_extract', description: '提取迁移共性组件只用此工具。先用 component_workspace_inspect 确认场景。从已验证案例 corpus（优先）、迁移前后对照 examples 或冻结 history 抽取、审核并发布。缺少案例时停止并请用户补充，不能改做普通抽取或迁移项目。scan_only 只扫描。' + jobHint,
+    name: 'migration_extract', description: '提取迁移组件只用此工具。先用 component_workspace_inspect 确认场景。从已验证案例 corpus（优先）、迁移前后对照 examples 或冻结 history 抽取、审核并发布。缺少案例时停止并请用户补充，不能改做共性组件抽取或迁移项目。scan_only 只扫描。' + jobHint,
     parameters: { scenario: { type: 'string', required: true }, source: { type: 'string', enum: ['history', 'examples', 'corpus'] }, scan_only: { type: 'boolean' } }, output,
     async execute({ scenario, source, scan_only }, exec) {
       checkIntent(exec, 'migration_extract');
       const root = workspace(exec);
       const args = migrationArgs(root, scenario, scan_only, source);
       return submit(exec, { root, args, info: { scenario }, scanOnly: scan_only,
-        label: `${scan_only ? '校验' : '抽取'}迁移示例 ${scenario}` });
+        label: `${scan_only ? '校验迁移示例' : '抽取迁移组件'} ${scenario}` });
     },
   }));
   tools.push(defineTool({
